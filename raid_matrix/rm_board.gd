@@ -1,230 +1,474 @@
 extends Control
-## Raid Matrix（团队纵横矩阵）MVP v0.1 中央矩阵画布：网格 / 道具砖块 / 相邻高亮 / 拖拽虚影 / 战斗特效 / 悬停详情。
-## 全部几何由 R.GRID_RECT 与 D.ROWS / D.MAX_SLOTS 动态计算；rm_main.gd 读取公开字段并调用 hit_* / tick / consume_fx 驱动。
+## Raid Matrix 矩阵交互画布：Boss 1×8 技能盘悬停 / 4×8 拖拽推挤与合成预览 / 可折叠 8 格背包 / 战斗连携光束。
+## 全部布局与绘制委托 rm_draw.gd；逻辑委托 rm_run.gd（preview_move）；动作统一经信号交由 rm_main.gd 单机或联机路由。
 const D := preload("res://raid_matrix/rm_data.gd")
 const R := preload("res://raid_matrix/rm_draw.gd")
-const GAP := 8.0
-const HEAD := 32.0
-const BOSS_FX_POS := Vector2(1272.0, 122.0)  # rm_draw.draw_boss 右侧技能槽区（640..1904 × 52..192）中心
-const ARROWS := {"UP": "↑", "DOWN": "↓", "LEFT": "←", "RIGHT": "→"}
-const OPP := {"LEFT": "RIGHT", "RIGHT": "LEFT", "UP": "DOWN", "DOWN": "UP"}
-const CAT_NAMES := {"ARMOR": "护甲", "WEAPON": "武器", "SPELL": "法术", "TACTIC": "战术", "TOTEM": "图腾"}
+const DRAG_DIST := 12.0
+const HOLD_MS := 220
+const BEAM_LIFE := 0.28
+const FLASH_LIFE := 0.22
+
+signal state_changed
+signal hero_selected(row: int)
+signal hover_changed(info: Dictionary)
+signal sell_requested(uid: int)
+signal bag_quick_requested(uid: int, to_bag: bool)
+signal item_clicked(uid: int)
+signal unlock_requested
+signal move_requested(uid: int, to_row: int, to_col: int)
+signal swap_requested(r1: int, r2: int)
+
 var run: RefCounted = null
-var drag_active: bool = false
-var drag_item: Dictionary = {}
-var drag_pos: Vector2 = Vector2.ZERO
-var hover_cell: Vector2i = Vector2i(-1, -1)
-var hover_item_uid: int = -1
-var swap_source_row: int = -1
-var _t: float = 0.0
-var _fx: Array[Dictionary] = []
-func _ready() -> void: mouse_filter = Control.MOUSE_FILTER_IGNORE
+var theater: Control = null
+var backpack_open: bool = false
+var sell_drop_rect: Rect2 = Rect2()
+var bag_drop_rect: Rect2 = Rect2()   # 顶部「背包 B」按钮全局矩形：拖到此处即收入背包
+var swap_src: int = -1
+var dragging: Dictionary = {}
+var _pending: Dictionary = {}   # 按下物品后等待判定单击 / 拖动
+var net: Node = null   # 可选 rm_net.gd：行头身份胶囊 + 行权限校验
+var locked_uid: int = -1   # 当前锁定详情面板的物品 uid：绘制醒目标识
+
+var _beams: Array[Dictionary] = []
+var _flashes: Array[Dictionary] = []
+var _hover_info: Dictionary = {"kind": "none", "uid": -1, "relic_id": "", "skill_idx": -1, "relic_idx": -1}
+var _hover_uid: int = -1
+var _hover_relic: int = -1
+var _hover_skill: int = -1
+
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_STOP
+
 # ── 几何与命中 ────────────────────────────────────────────────────────────────
-func cell_rect(row: int, col: int, size: int = 1) -> Rect2:
-	var cw: float = (R.GRID_RECT.size.x - GAP * float(D.MAX_SLOTS - 1)) / float(D.MAX_SLOTS)
-	var ch: float = (R.GRID_RECT.size.y - HEAD - GAP * float(D.ROWS - 1)) / float(D.ROWS)
-	return Rect2(R.GRID_RECT.position.x + float(col) * (cw + GAP), R.GRID_RECT.position.y + HEAD + float(row) * (ch + GAP), cw * float(size) + GAP * float(size - 1), ch)
-func hit_cell(pos: Vector2) -> Vector2i:
-	var p: Vector2 = pos - R.GRID_RECT.position - Vector2(0.0, HEAD)
-	if p.x < 0.0 or p.y < 0.0: return Vector2i(-1, -1)
-	var cell: Vector2 = cell_rect(0, 0).size
-	var c: int = int(p.x / (cell.x + GAP)); var r: int = int(p.y / (cell.y + GAP))
-	return Vector2i(c, r) if c < D.MAX_SLOTS and r < D.ROWS and cell_rect(r, c).has_point(pos) else Vector2i(-1, -1)
-func hit_item(pos: Vector2) -> Dictionary:
-	if run == null or run.sim == null: return {}
-	for it in run.sim.items: if cell_rect(int(it.row), int(it.col), int(it.size)).has_point(pos): return it
+func _sim_item(uid: int) -> Dictionary:
+	if run == null or run.sim == null:
+		return {}
+	for it in run.sim.items:
+		if int(it.get("uid", -1)) == uid:
+			return it
 	return {}
-func hit_hero_row(pos: Vector2) -> int:
-	for r in D.ROWS: if R.hero_card_rect(r).has_point(pos): return r
+
+func _bag_col_at(pos: Vector2, sz: int) -> int:
+	return clampi(int((pos.x - R.GRID_X) / (R.CELL_W + R.COL_GAP)), 0, D.STASH_SLOTS - sz)
+
+func _boss_skill_hit(pos: Vector2) -> int:
+	if run == null or run.sim == null or (backpack_open and R.BAG_RECT.has_point(pos)):
+		return -1
+	var skills: Array = run.sim.boss.get("skills", [])
+	for i in skills.size():
+		var sk: Dictionary = skills[i]
+		if R.boss_cell_rect(int(sk.get("col", i)), int(sk.get("size", 1))).has_point(pos):
+			return i
 	return -1
-func hit_swap_row(pos: Vector2) -> int:
-	for r in D.ROWS: if R.swap_btn_rect(r).has_point(pos): return r
-	return -1
-func _find_item(uid: int) -> Dictionary:
-	if run != null and run.sim != null:
-		for it in run.sim.items: if int(it.uid) == uid: return it
+
+## 直接遍历 run.loadout（不使用 run.sim.items，避免 preview 同步或 uid 偏差导致点不到）。
+func _board_hit(pos: Vector2) -> Dictionary:
+	if run == null:
+		return {}
+	for it in run.loadout:
+		if R.cell_rect(int(it.get("row", -1)), int(it.get("col", 0)), int(it.get("size", 1))).has_point(pos):
+			return it
 	return {}
-# ── 相邻聚焦 ──────────────────────────────────────────────────────────────────
-func _focus() -> Dictionary:
-	if run == null or run.sim == null: return {}
-	if not drag_active: return _find_item(hover_item_uid) if hover_item_uid >= 0 else {}
-	if drag_item.is_empty() or hover_cell.x < 0 or hover_cell.x >= D.MAX_SLOTS or hover_cell.y < 0 or hover_cell.y >= D.ROWS: return {}
-	return {"uid": int(drag_item.get("uid", -1)), "item_id": str(drag_item.get("item_id", "")), "row": hover_cell.y, "col": hover_cell.x, "size": int(drag_item.get("size", 1))}
-func _links(focus: Dictionary) -> Array:
-	var fdef: Dictionary = D.ITEMS.get(str(focus.get("item_id", "")), {})
-	var out: Array = []
-	if fdef.is_empty(): return out
-	var dirs: Array = fdef.get("directions", [])
-	for d in (dirs if not dirs.is_empty() else ["LEFT", "RIGHT", "UP", "DOWN"]):
-		for it in run.sim.get_adjacent_items(focus, str(d)):
-			if dirs.has(d) or D.ITEMS.get(str(it.item_id), {}).get("directions", []).has(OPP[str(d)]): out.append(it)
-	return out
-func _draw_links(focus: Dictionary, links: Array) -> void:
-	var a: Vector2 = cell_rect(int(focus.row), int(focus.col), int(focus.size)).get_center()
-	for it in links:
-		var b: Vector2 = cell_rect(int(it.row), int(it.col), int(it.size)).get_center()
-		if (b - a).length() < 12.0: continue
-		var n: Vector2 = (b - a).normalized(); var side: Vector2 = Vector2(-n.y, n.x) * 10.0
-		draw_line(a, b, Color(R.CYAN, 0.24), 14.0, true); draw_line(a, b - n * 10.0, Color(R.GOLD, 0.92), 5.0, true); draw_line(a, b - n * 10.0, Color(1.0, 0.97, 0.85, 0.95), 2.0, true)
-		draw_colored_polygon(PackedVector2Array([b, b - n * 24.0 + side, b - n * 24.0 - side]), R.GOLD.lightened(0.3))
-# ── 特效 ──────────────────────────────────────────────────────────────────────
-func _cell_of(ev: Dictionary, rk: String, ck: String) -> Vector2: return cell_rect(int(ev.get(rk, 0)), int(ev.get(ck, 0))).get_center()
-func consume_fx(evs: Array[Dictionary]) -> void:
-	for ev in evs:
-		match str(ev.get("kind", "")):
+
+func _stash_hit(pos: Vector2) -> Dictionary:
+	if run == null or not backpack_open or not R.BAG_RECT.has_point(pos):
+		return {}
+	for it in run.stash_items:
+		if R.bag_cell_rect(int(it.get("col", 0)), int(it.get("size", 1))).has_point(pos):
+			return it
+	return {}
+
+func _hit_any(pos: Vector2) -> Dictionary:
+	var st: Dictionary = _stash_hit(pos)
+	return st if not st.is_empty() else _board_hit(pos)
+
+func _col_of_x(x: float) -> int:
+	var c: int = int((x - R.GRID_X) / (R.CELL_W + R.COL_GAP))
+	if c < 0 or c >= D.MAX_SLOTS:
+		return -1
+	var rc: Rect2 = R.cell_rect(0, c)
+	return c if x >= rc.position.x and x <= rc.end.x else -1
+
+func _board_row_at(pos: Vector2) -> Vector2i:
+	if pos.y < R.GRID_Y or pos.y >= R.cell_rect(D.ROWS - 1, 0).end.y:
+		return Vector2i(-1, -1)
+	var col: int = _col_of_x(pos.x)
+	if col < 0:
+		return Vector2i(-1, -1)
+	var r: int = int((pos.y - R.GRID_Y) / (R.CELL_H + R.ROW_GAP))
+	return Vector2i(clampi(r, 0, D.ROWS - 1), col)
+
+func _cell_center(row: int, col: int, size: int = 1) -> Vector2:
+	return R.cell_rect(maxi(0, row), col, maxi(1, size)).get_center()
+
+func _merge_col_of(preview: Dictionary) -> int:
+	var dst: Dictionary = run.find_item(int(preview.get("merge_uid", -1)))
+	return int(dst.get("col", -1))
+
+func _can_control(row: int) -> bool:
+	return net == null or net.can_control_row(row)
+
+# ── 悬停详情 ──────────────────────────────────────────────────────────────────
+func _set_hover(info: Dictionary) -> void:
+	if _hover_info == info:
+		return
+	_hover_info = info
+	_hover_uid = int(info.get("uid", -1))
+	_hover_relic = int(info.get("relic_idx", -1))
+	_hover_skill = int(info.get("skill_idx", -1))
+	if theater != null:
+		theater.hovered_skill = _hover_skill
+	emit_signal("hover_changed", info)
+	queue_redraw()
+
+func _hover_at(pos: Vector2) -> void:
+	var info: Dictionary = {"kind": "none", "uid": -1, "relic_id": "", "skill_idx": -1, "relic_idx": -1}
+	if run != null:
+		var si: int = _boss_skill_hit(pos)
+		if si >= 0:
+			info = {"kind": "skill", "uid": -1, "relic_id": "", "skill_idx": si, "relic_idx": -1}
+		else:
+			for i in run.relics.size():
+				if R.relic_rect(i).has_point(pos):
+					info = {"kind": "relic", "uid": -1, "relic_id": str(run.relics[i]), "skill_idx": -1, "relic_idx": i}
+					break
+		if str(info.kind) == "none":
+			var it: Dictionary = _hit_any(pos)
+			if not it.is_empty():
+				info = {"kind": "item", "uid": int(it.get("uid", -1)), "relic_id": "", "skill_idx": -1, "relic_idx": -1}
+	_set_hover(info)
+
+# ── 预览 ──────────────────────────────────────────────────────────────────────
+func _preview_for(mouse: Vector2) -> Dictionary:
+	if run == null or dragging.is_empty():
+		return {}
+	if bag_drop_rect.size.x > 0.0 and bag_drop_rect.has_point(mouse):
+		return {"to_bag": true, "ok": true, "bag_btn": true, "row": -1}
+	var uid: int = int(dragging.get("uid", -1))
+	if backpack_open and R.BAG_RECT.has_point(mouse):
+		var bcol: int = _bag_col_at(mouse, int(dragging.get("size", 1)))
+		var pr: Dictionary = run.preview_move(uid, -1, bcol)
+		pr["to_bag"] = true
+		pr["to_col"] = bcol
+		pr["merge_col"] = _merge_col_of(pr)
+		return pr
+	var cell: Vector2i = _board_row_at(mouse)
+	if cell.x < 0:
+		return {"ok": false, "row": -1}
+	var pr2: Dictionary = run.preview_move(uid, cell.x, cell.y)
+	pr2["row"] = cell.x
+	pr2["col"] = cell.y
+	# 队友行：允许预览推挤位置（互赠二次确认由落点后的 move 路由触发）
+	pr2["gift"] = cell.x != int(run.find_item(uid).get("owner_row", cell.x))
+	pr2["merge"] = int(pr2.get("merge_uid", -1)) >= 0
+	pr2["merge_col"] = _merge_col_of(pr2)
+	return pr2
+
+func _drag_state() -> Dictionary:
+	if run == null or dragging.is_empty():
+		return {"bag_open": backpack_open}
+	var uid: int = int(dragging.get("uid", -1))
+	var it: Dictionary = run.find_item(uid)
+	var preview: Dictionary = _preview_for(dragging.get("mouse", Vector2.ZERO))
+	return {
+		"bag_open": true,
+		"uid": uid,
+		"item_id": str(dragging.get("item_id", "")),
+		"size": int(dragging.get("size", 1)),
+		"to_bag": bool(preview.get("to_bag", false)),
+		"to_col": int(preview.get("to_col", -1)),
+		"merge_col": int(preview.get("merge_col", -1)),
+		"ok": bool(preview.get("ok", false)),
+		"moves": preview.get("placed", []),
+		"from_bag": bool(dragging.get("from_bag", false)),
+		"from_col": int(dragging.get("from_col", -1)),
+		"src_size": int(it.get("size", dragging.get("size", 1))),
+	}
+
+# ── 公开 API ──────────────────────────────────────────────────────────────────
+func cancel_drag() -> void:
+	_pending.clear()
+	dragging.clear()
+	queue_redraw()
+
+func toggle_backpack(force_open: int = -1) -> void:
+	backpack_open = (not backpack_open) if force_open < 0 else force_open != 0
+	if not backpack_open and not dragging.is_empty() and bool(dragging.get("from_bag", false)):
+		_pending.clear()
+		dragging.clear()
+	queue_redraw()
+
+func consume_events(events: Array) -> void:
+	for ev in events:
+		if not (ev is Dictionary):
+			continue
+		var e: Dictionary = ev
+		match str(e.get("kind", "")):
 			"beam":
-				var col: Color = ev.get("color", R.CYAN)
-				if not ev.has("color"):
-					match str(ev.get("type", "")):
+				var col: Color = e.get("color", R.CYAN)
+				if not e.has("color"):
+					match str(e.get("type", "")):
 						"haste": col = R.GOLD
 						"heal": col = R.GREEN
-				_fx.append({"kind": "beam", "t": 0.25, "dur": 0.25, "a": _cell_of(ev, "from_row", "from_col"), "b": _cell_of(ev, "to_row", "to_col"), "col": col})
-			"text":
-				_fx.append({"kind": "text", "t": 0.9, "dur": 0.9, "p": _cell_of(ev, "row", "col"), "text": str(ev.get("text", "")), "col": ev.get("color", R.TEXT)})
-			"pip_break":
-				_fx.assign(_fx.filter(func(f: Dictionary) -> bool: return str(f.get("kind", "")) != "big"))
-				_fx.append({"kind": "big", "t": 0.8, "dur": 0.8, "p": BOSS_FX_POS, "text": "破招 -1!", "col": R.GOLD})
-			"boss_exposed":
-				_fx.assign(_fx.filter(func(f: Dictionary) -> bool: return str(f.get("kind", "")) != "big"))
-				_fx.append({"kind": "big", "t": 1.1, "dur": 1.1, "p": BOSS_FX_POS, "text": "破招成功！Boss 暴露 %.1fs" % float(ev.get("sec", D.EXPOSED_DURATION)), "col": R.CYAN})
-func clear_fx() -> void: _fx.clear(); queue_redraw()
-func tick(dt: float) -> void:
-	_t += dt
-	for i in range(_fx.size() - 1, -1, -1):
-		_fx[i]["t"] = float(_fx[i].t) - dt
-		if float(_fx[i].t) <= 0.0: _fx.remove_at(i)
+				_beams.append({
+					"t": BEAM_LIFE,
+					"a": _cell_center(int(e.get("from_row", -1)), int(e.get("from_col", 0))),
+					"b": _cell_center(int(e.get("to_row", 0)), int(e.get("to_col", 0))),
+					"color": col,
+				})
+			"flash":
+				_flashes.append({
+					"t": FLASH_LIFE,
+					"rect": R.cell_rect(int(e.get("row", 0)), int(e.get("col", 0)), int(e.get("size", 1))),
+					"color": e.get("color", R.GOLD),
+				})
 	queue_redraw()
-func _draw_fx() -> void:
-	if run != null and str(run.phase) != "combat": return
-	for f in _fx:
-		var t: float = float(f.get("t", 0.0)); var k: float = clampf(t / maxf(0.01, float(f.get("dur", 0.25))), 0.0, 1.0)
-		match str(f.get("kind", "")):
-			"beam":
-				var a: Vector2 = f.get("a", Vector2.ZERO); var b: Vector2 = f.get("b", Vector2.ZERO); var col: Color = f.get("col", R.CYAN)
-				draw_line(a, b, Color(col, 0.22 * k), 18.0, true); draw_line(a, b, Color(col, 0.9 * k), 7.0, true); draw_line(a, b, Color(1, 1, 1, 0.95 * k), 2.5, true)
-			"text":
-				var p: Vector2 = f.get("p", Vector2.ZERO); var s: String = str(f.get("text", "")); var ty: float = p.y - 16.0 - (float(f.get("dur", 0.9)) - t) * 38.0
-				R.txt(self, Vector2(p.x - 158.0, ty + 2.0), s, 24, Color(R.BG, 0.9 * k), 800, HORIZONTAL_ALIGNMENT_CENTER, 320.0)
-				R.txt(self, Vector2(p.x - 160.0, ty), s, 24, Color(f.get("col", R.TEXT), k), 800, HORIZONTAL_ALIGNMENT_CENTER, 320.0)
-			"big":
-				var bp: Vector2 = f.get("p", BOSS_FX_POS); var bs: String = str(f.get("text", "")); var bc: Color = f.get("col", R.GOLD)
-				var tw: float = D.ui_font(800).get_string_size(bs, HORIZONTAL_ALIGNMENT_LEFT, -1, 30).x
-				var box: Rect2 = Rect2(bp.x - tw * 0.5 - 22.0, bp.y - 26.0 + (1.0 - k) * 10.0, tw + 44.0, 52.0)
-				R.rr(self, box, Color(R.BG, 0.84 * k), 16.0, Color(bc, 0.85 * k), 2)
-				R.mid(self, box, bs, 30, Color(bc.lightened(0.35), k), 800)
-# ── 绘制 ──────────────────────────────────────────────────────────────────────
-func _a(col: Color, a: float) -> Color: return Color(col, col.a * a)
-func _pill(pos: Vector2, text: String, col: Color, sz: int, a: float) -> void:
-	var h: float = float(sz) + 6.0
-	R.rr(self, Rect2(pos.x, pos.y, R._pw(text, sz), h), Color(col, 0.20 * a), h * 0.5, Color(col, 0.8 * a), 1)
-	R.txt(self, Vector2(pos.x + 8.0, pos.y + h * 0.5 + float(sz) * 0.36), text, sz, Color(col.lightened(0.35), a), 600)
-func _draw_grid(sim: RefCounted) -> void:
-	R.rr(self, R.GRID_RECT, R.CARD.darkened(0.35), 16.0, R.EDGE, 1)
+
+func clear_fx() -> void:
+	_beams.clear()
+	_flashes.clear()
+	queue_redraw()
+
+func flash_item(uid: int, color: Color = Color("#FFD166")) -> void:
+	if run == null:
+		return
+	var it: Dictionary = run.find_item(uid)
+	if it.is_empty():
+		return
+	var row: int = int(it.get("row", -1))
+	var rect: Rect2 = R.bag_cell_rect(int(it.get("col", 0)), int(it.get("size", 1))) if row < 0 else R.cell_rect(row, int(it.get("col", 0)), int(it.get("size", 1)))
+	_flashes.append({"t": FLASH_LIFE, "rect": rect, "color": color})
+	queue_redraw()
+
+func _process(dt: float) -> void:
+	var dirty: bool = false
+	if not _pending.is_empty() and _try_promote():
+		dirty = true
+	for i in range(_beams.size() - 1, -1, -1):
+		_beams[i]["t"] = float(_beams[i]["t"]) - dt
+		if float(_beams[i]["t"]) <= 0.0:
+			_beams.remove_at(i)
+			dirty = true
+	for i in range(_flashes.size() - 1, -1, -1):
+		_flashes[i]["t"] = float(_flashes[i]["t"]) - dt
+		if float(_flashes[i]["t"]) <= 0.0:
+			_flashes.remove_at(i)
+	if dirty:
+		queue_redraw()
+
+# ── 输入 ──────────────────────────────────────────────────────────────────────
+func _gui_input(ev: InputEvent) -> void:
+	if run == null:
+		return
+	if ev is InputEventMouseMotion:
+		_on_motion((ev as InputEventMouseMotion).position)
+	elif ev is InputEventMouseButton:
+		var mb: InputEventMouseButton = ev as InputEventMouseButton
+		var pos: Vector2 = mb.position
+		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+			if str(run.phase) == "prep":
+				_quick_click(pos)
+			return
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if mb.pressed:
+			if str(run.phase) == "prep" or (backpack_open and R.bag_close_rect().has_point(pos)):
+				_on_press(pos)
+			elif _hit_any(pos).size() > 0:
+				var hit: Dictionary = _hit_any(pos)
+				emit_signal("item_clicked", int(hit.get("uid", -1)))   # 战斗期仅允许单击查看
+		elif not _pending.is_empty() or not dragging.is_empty():
+			_on_release(pos)
+
+## 单击 → 拖动升级：位移超阈值或按住超时，且对所属行有控制权才抬起。
+func _try_promote() -> bool:
+	var p: Dictionary = _pending
+	var pos: Vector2 = p.get("mouse", p.press_pos)
+	if pos.distance_to(p.press_pos) < DRAG_DIST and Time.get_ticks_msec() - int(p.press_ms) < HOLD_MS:
+		return false
+	if str(run.phase) != "prep" or not _can_control(int(p.owner_row)):
+		return false
+	var d: Dictionary = p.duplicate()
+	d.erase("bound")
+	dragging = d
+	_pending.clear()
+	return true
+
+func _on_motion(pos: Vector2) -> void:
+	if not dragging.is_empty():
+		dragging["mouse"] = pos
+		queue_redraw()
+		return
+	if not _pending.is_empty():
+		_pending["mouse"] = pos
+		if _try_promote():
+			dragging["mouse"] = pos
+			queue_redraw()
+		return
+	_hover_at(pos)
+
+func _finish_swap(r1: int, r2: int) -> void:
+	if net != null and not _can_control(r1) and not _can_control(r2):
+		return
+	emit_signal("swap_requested", r1, r2)
+
+func _pick_swap(r: int) -> void:
+	if str(run.phase) != "prep":
+		return
+	if swap_src < 0:
+		if _can_control(r):
+			swap_src = r
+	elif swap_src == r:
+		swap_src = -1
+	else:
+		_finish_swap(swap_src, r)
+		swap_src = -1
+	queue_redraw()
+
+func _on_press(pos: Vector2) -> void:
+	if backpack_open and R.bag_close_rect().has_point(pos):
+		backpack_open = false
+		emit_signal("state_changed")
+		queue_redraw()
+		return
+	var st: Dictionary = _stash_hit(pos)   # 顶部背包优先于首领技能区
+	if not st.is_empty():
+		_begin_press(st, pos)
+		return
+	if str(run.phase) != "prep":
+		return
 	for r in D.ROWS:
-		for c in D.MAX_SLOTS: R.rr(self, cell_rect(r, c), R.CARD.lightened(0.02), 10.0, R.EDGE, 1)
-	var danger: Array = sim.boss.get("danger_cols", [])
-	for c in danger:
-		var col: int = int(c)
-		if col < 0 or col >= D.MAX_SLOTS: continue
-		var rc: Rect2 = cell_rect(0, col, 1)
-		rc.size = Vector2(rc.size.x, cell_rect(D.ROWS - 1, col).end.y - rc.position.y)
-		R.rr(self, rc, Color(R.ICE, 0.10), 12.0)
-		var ice: Color = Color(R.ICE, 0.9)
-		draw_dashed_line(rc.position, Vector2(rc.end.x, rc.position.y), ice, 2.0, 8.0); draw_dashed_line(Vector2(rc.end.x, rc.position.y), rc.end, ice, 2.0, 8.0)
-		draw_dashed_line(rc.end, Vector2(rc.position.x, rc.end.y), ice, 2.0, 8.0); draw_dashed_line(Vector2(rc.position.x, rc.end.y), rc.position, ice, 2.0, 8.0)
-	for c in D.MAX_SLOTS:
-		var cr: Rect2 = cell_rect(0, c); var hot: bool = danger.has(c)
-		R.mid(self, Rect2(cr.position.x, R.GRID_RECT.position.y, cr.size.x, HEAD), ("⚠ C%d 冻结列" % (c + 1)) if hot else ("C%d" % (c + 1)), 14, R.RED if hot else R.MUTED, 700)
-func _draw_item(sim: RefCounted, it: Dictionary, a: float) -> void:
-	var def: Dictionary = D.ITEMS.get(str(it.get("item_id", "")), {})
-	if def.is_empty(): return
-	var rc: Rect2 = cell_rect(int(it.row), int(it.col), int(it.size))
-	var cat: Color = D.CATEGORY_COLORS.get(str(def.get("category", "")), R.CYAN)
-	var x: float = rc.position.x; var y: float = rc.position.y; var is_cond: bool = str(def.get("trigger_mode", "")) == "CONDITION"
-	var arrows: String = ""
-	for d in def.get("directions", []): arrows += str(ARROWS.get(str(d), ""))
-	# 同心圆角：砖块外框 12，内缩 5 的顶色条取 7
-	R.rr(self, rc, _a(R.CARD.lightened(0.04), a), 12.0, _a(cat.lerp(R.EDGE, 0.3), a), 2)
-	R.rr(self, Rect2(x + 5.0, y + 5.0, rc.size.x - 10.0, 8.0), _a(cat, a), 7.0)
-	R.txt(self, Vector2(x + 12.0, y + 52.0), str(def.get("name", "")), 18, _a(R.TEXT, a), 700)
-	R.txt(self, Vector2(x + 12.0, y + 74.0), arrows, 15, _a(cat.lightened(0.35), a), 700)
-	if is_cond: R.txt(self, Vector2(x + 16.0 + D.ui_font(700).get_string_size(arrows, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x, y + 74.0), "条件▾", 13, _a(R.GOLD, a), 700)
-	if bool(def.get("is_core", false)): _pill(Vector2(rc.end.x - 12.0 - R._pw("核心", 12), y + 15.0), "核心", R.GOLD, 12, a)
-	if str(it.item_id) == "item_arcane_orb": _pill(Vector2(x + 12.0, rc.end.y - 42.0), "奥术珠 %d/3" % int(it.get("arcane_stacks", 0)), R.CYAN, 12, a)
-	elif str(it.item_id) == "item_core_cleave_axe": _pill(Vector2(x + 12.0, rc.end.y - 42.0), "战斧 +%d" % int(it.get("charge_bonus", 0)), R.GOLD, 12, a)
-	if bool(sim.in_combat) and str(def.get("trigger_mode", "")) != "PASSIVE":
-		var total: float = maxf(0.01, float(def.get("internal_cd", 0.0) if is_cond else def.get("cooldown", 0.0)))
-		var k: float = clampf(float(it.get("current_cd", 0.0)) / total, 0.0, 1.0)
-		if k < 1.0: R.rr(self, Rect2(x + 5.0, y + 16.0, (rc.size.x - 10.0) * (1.0 - k), rc.size.y - 32.0), Color(0.0, 0.0, 0.0, 0.30 * a), 8.0)
-		R.bar(self, Rect2(x + 12.0, rc.end.y - 16.0, rc.size.x - 24.0, 6.0), k, _a(cat, a), Color(1, 1, 1, 0.08 * a))
-		R.txt(self, Vector2(rc.end.x - 96.0, rc.end.y - 24.0), "%.0f％" % (k * 100.0), 12, _a(R.TEXT, a), 700, HORIZONTAL_ALIGNMENT_RIGHT, 84.0)
-	if float(it.get("freeze_t", 0.0)) > 0.0:
-		R.rr(self, rc, Color(R.ICE, 0.24 * a), 12.0, Color(R.ICE, 0.85 * a), 2)
-		_pill(Vector2(x + 12.0, y + 15.0), "冻 %.1fs" % float(it.get("freeze_t", 0.0)), R.ICE, 12, a)
-	if float(it.get("haste_t", 0.0)) > 0.0: R.rr(self, rc, Color.TRANSPARENT, 12.0, _a(R.GOLD, a), 3)
-	if float(it.get("flash_t", 0.0)) > 0.0: R.rr(self, rc, Color(1.0, 0.95, 0.8, 0.36 * a * clampf(float(it.get("flash_t", 0.0)) / 0.25, 0.0, 1.0)), 12.0, Color(1, 1, 1, 0.75 * a), 1)
-func _draw_drag() -> void:
-	if hover_cell.x >= 0:
-		var sz: int = int(drag_item.get("size", 1))
-		var ignore_uid: int = int(drag_item.get("uid", -1)) if str(drag_item.get("source", "")) == "board" else -1
-		var ok: bool = not drag_item.is_empty() and bool(run.can_place(hover_cell.y, hover_cell.x, sz, ignore_uid))
-		var rc: Rect2 = cell_rect(hover_cell.y, hover_cell.x, sz); var col: Color = R.GREEN if ok else R.RED
-		R.rr(self, rc, Color(col, 0.15), 12.0, col, 3)
-		R.mid(self, rc, "放置" if ok else "不可放置", 16, col.lightened(0.2), 800)
-	if drag_item.is_empty(): return
-	var def: Dictionary = D.ITEMS.get(str(drag_item.get("item_id", "")), {})
-	var cat: Color = D.CATEGORY_COLORS.get(str(def.get("category", "")), R.CYAN)
-	var sz2: Vector2 = cell_rect(0, 0, int(drag_item.get("size", 1))).size * 0.92
-	var g: Rect2 = Rect2(drag_pos - sz2 * 0.5, sz2)
-	R.rr(self, g, Color(R.CARD, 0.80), 12.0, Color(cat, 0.9), 2)
-	R.rr(self, Rect2(g.position.x + 5.0, g.position.y + 5.0, g.size.x - 10.0, 8.0), Color(cat, 0.85), 7.0)
-	R.txt(self, Vector2(g.position.x + 12.0, g.position.y + 52.0), str(def.get("name", "")), 18, Color(R.TEXT, 0.9), 700)
-func _draw_tooltip() -> void:
-	var it: Dictionary = _find_item(hover_item_uid); var def: Dictionary = D.ITEMS.get(str(it.get("item_id", "")), {})
-	if def.is_empty(): return
-	var w: float = 360.0; var mode: String = str(def.get("trigger_mode", "")); var cat_key: String = str(def.get("category", ""))
-	var cat: Color = D.CATEGORY_COLORS.get(cat_key, R.CYAN); var cat_name: String = str(CAT_NAMES.get(cat_key, "道具"))
-	var desc: String = str(def.get("desc", "")).replace("%", "％"); var lines: PackedStringArray = _wrap(desc, 13, w - 28.0)
-	var cond: String = str(it.get("condition", def.get("default_condition", ""))); var cond_lines := PackedStringArray()
-	if cond != "": cond_lines = _wrap("条件：" + str(D.CONDITION_LABELS.get(cond, cond)).replace("%", "％"), 13, w - 28.0)
-	var h: float = 12.0 + 28.0 + 24.0 + float(cond_lines.size()) * 19.0 + (4.0 if not cond_lines.is_empty() else 0.0) + float(lines.size()) * 20.0 + 10.0
-	var ir: Rect2 = cell_rect(int(it.row), int(it.col), int(it.size)); var vp: Vector2 = get_viewport_rect().size
-	var x: float = ir.end.x + 10.0
-	if x + w > vp.x - 8.0: x = ir.position.x - w - 10.0
-	x = clampf(x, 8.0, vp.x - w - 8.0); var y: float = clampf(ir.position.y + 12.0, 8.0, vp.y - h - 8.0)
-	R.rr(self, Rect2(x, y, w, h), Color(R.CARD.lightened(0.05), 0.98), 14.0, Color(cat, 0.8), 1)
-	var cy: float = y + 12.0
-	R.txt(self, Vector2(x + 14.0, cy + 20.0), str(def.get("name", "")), 20, R.TEXT, 700); cy += 28.0
-	_pill(Vector2(x + 14.0, cy), cat_name, cat, 12, 1.0)
-	var cd_txt: String = ("%.1fs" % float(def.get("cooldown", 0.0))) if mode == "CD" else "—"
-	var icd_txt: String = ("%.1fs" % float(def.get("internal_cd", 0.0))) if mode == "CONDITION" else "—"
-	R.txt(self, Vector2(x + 22.0 + R._pw(cat_name, 12), cy + 15.0), "占 %d 格 · CD %s · 内置CD %s" % [int(def.get("size", 1)), cd_txt, icd_txt], 12, R.MUTED); cy += 24.0
-	for line in cond_lines:
-		R.txt(self, Vector2(x + 14.0, cy + 13.0), line, 13, R.GOLD, 600); cy += 19.0
-	if not cond_lines.is_empty(): cy += 4.0
-	for line in lines:
-		R.txt(self, Vector2(x + 14.0, cy + 13.0), line, 13, R.TEXT, 500); cy += 20.0
-func _wrap(text: String, sz: int, w: float) -> PackedStringArray:
-	var f: Font = D.ui_font(500); var out := PackedStringArray(); var line: String = ""
-	for ch in text:
-		if line != "" and f.get_string_size(line + ch, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x > w: out.append(line); line = ""
-		line += ch
-	if line != "": out.append(line)
-	return out
+		if R.swap_btn_rect(r).has_point(pos):
+			_pick_swap(r)
+			return
+	for r in D.ROWS:
+		if R.hero_rect(r).has_point(pos):
+			if swap_src >= 0 and swap_src != r:
+				_finish_swap(swap_src, r)
+				swap_src = -1
+				queue_redraw()
+				return
+			swap_src = -1
+			run.selected_row = r
+			emit_signal("hero_selected", r)
+			queue_redraw()
+			return
+	if _boss_skill_hit(pos) >= 0:
+		return
+	var hit: Dictionary = _board_hit(pos)
+	if hit.is_empty():
+		emit_signal("unlock_requested")   # 矩阵空白处单击：解除详情锁定
+		return
+	_begin_press(hit, pos)
+
+func _begin_press(hit: Dictionary, pos: Vector2) -> void:
+	swap_src = -1
+	_pending = {
+		"uid": int(hit.get("uid", -1)),
+		"item_id": str(hit.get("item_id", "")),
+		"size": int(hit.get("size", 1)),
+		"from_bag": int(hit.get("row", 1)) < 0,
+		"from_col": int(hit.get("col", 0)),
+		"owner_row": int(hit.get("owner_row", hit.get("row", -1))),
+		"press_pos": pos,
+		"mouse": pos,
+		"press_ms": Time.get_ticks_msec(),
+	}
+
+func _on_release(pos: Vector2) -> void:
+	if run == null:
+		return
+	if not dragging.is_empty():
+		var uid: int = int(dragging.get("uid", -1))
+		var sz: int = int(dragging.get("size", 1))
+		var cell: Vector2i = _board_row_at(pos)
+		var row_ok: bool = cell.x >= 0 and run.unlocked_cols().has(cell.y)
+		if sell_drop_rect.size.x > 0.0 and sell_drop_rect.has_point(pos):
+			emit_signal("sell_requested", uid)
+		elif bag_drop_rect.size.x > 0.0 and bag_drop_rect.has_point(pos):
+			emit_signal("move_requested", uid, -1, 0)
+		elif backpack_open and R.BAG_RECT.has_point(pos):
+			emit_signal("move_requested", uid, -1, _bag_col_at(pos, sz))
+		elif row_ok:
+			emit_signal("move_requested", uid, cell.x, cell.y)
+		dragging.clear()
+		queue_redraw()
+		return
+	if not _pending.is_empty():
+		var uid2: int = int(_pending.get("uid", -1))
+		_pending.clear()
+		emit_signal("item_clicked", uid2)
+		queue_redraw()
+
+func _quick_click(pos: Vector2) -> void:
+	if str(run.phase) != "prep":
+		return
+	var hit: Dictionary = _hit_any(pos)
+	if hit.is_empty():
+		return
+	var row: int = int(hit.get("row", -1))
+	var owner: int = int(hit.get("owner_row", row))
+	if not _can_control(owner if row < 0 else row):
+		return
+	emit_signal("bag_quick_requested", int(hit.get("uid", -1)), row >= 0)
+
+# ── 绘制 ──────────────────────────────────────────────────────────────────────
+func _is_adjacent(pos: Dictionary, it: Dictionary) -> bool:
+	var r: int = int(it.get("row", -2))
+	var c: int = int(it.get("col", 0))
+	var s: int = int(it.get("size", 1))
+	var row: int = int(pos.get("row", -1))
+	var col: int = int(pos.get("col", 0))
+	var sz: int = int(dragging.get("size", 1))
+	if row < 0 or int(it.get("uid", -1)) == int(dragging.get("uid", -1)):
+		return false
+	return (r == row - 1 or r == row + sz) and c < col + sz and col < c + s or (r == row and (c + s == col or c == col + sz))
+
 func _draw() -> void:
-	draw_rect(get_viewport_rect(), R.BG); draw_rect(R.BOTTOM_RECT, R.CARD.darkened(0.45))
-	if run == null or run.sim == null: return
-	var sim: RefCounted = run.sim
-	R.draw_boss(self, run, sim, _t); R.draw_heroes(self, run, sim, swap_source_row); R.draw_telemetry(self, sim)
-	_draw_grid(sim)
-	var focus: Dictionary = _focus()
-	var links: Array = _links(focus) if not focus.is_empty() else []
-	var hot: Dictionary = {}
-	if not focus.is_empty():
-		hot[int(focus.get("uid", -1))] = true
-		for it in links: hot[int(it.uid)] = true
-	for it in sim.items: _draw_item(sim, it, 1.0 if hot.is_empty() or hot.has(int(it.uid)) else 0.35)
-	if not links.is_empty(): _draw_links(focus, links)
-	if drag_active: _draw_drag()
-	_draw_fx()
-	if not drag_active and hover_item_uid >= 0: _draw_tooltip()
+	R.draw_workspace_bg(self)
+	if run == null:
+		return
+	R.draw_top_hud(self, run, _hover_relic)
+	R.draw_boss_board(self, run, _hover_skill)
+	R.draw_hero_headers(self, run, swap_src, net)
+	R.draw_matrix_grid(self, run)
+	var item_mode: bool = not dragging.is_empty()
+	var preview: Dictionary = _preview_for(dragging.get("mouse", Vector2.ZERO))
+	for it in run.loadout:
+		var uid: int = int(it.get("uid", -1))
+		var opts: Dictionary = {}
+		if item_mode:
+			if uid == int(dragging.get("uid", -1)):
+				opts["dim"] = true
+			elif bool(preview.get("ok", false)) and uid == int(preview.get("merge_uid", -1)):
+				opts["merge_glow"] = true
+			elif bool(preview.get("ok", false)) and _is_adjacent(preview, it):
+				opts["highlight"] = true
+			elif bool(preview.get("ok", false)) and int(preview.get("row", -1)) >= 0:
+				opts["dim"] = true
+		elif uid == _hover_uid:
+			opts["highlight"] = true
+		var rect: Rect2 = R.cell_rect(int(it.get("row", 0)), int(it.get("col", 0)), int(it.get("size", 1)))
+		R.draw_item_card(self, rect, it, _sim_item(uid), opts, run.sim)
+		if uid == locked_uid:
+			_draw_lock_ring(rect)
+	R.draw_board_fx(self, _beams, _flashes)
+	if backpack_open:
+		R.draw_backpack_drawer(self, run, _drag_state(), _hover_uid)
+		for it in run.stash_items:
+			if int(it.get("uid", -1)) == locked_uid:
+				_draw_lock_ring(R.bag_cell_rect(int(it.get("col", 0)), int(it.get("size", 1))))
+	if item_mode:
+		var payload: Dictionary = dragging.duplicate()
+		var it_d: Dictionary = run.find_item(int(dragging.get("uid", -1)))
+		if not it_d.is_empty():
+			payload["item"] = it_d
+			payload["tier"] = int(it_d.get("tier", 0))
+			payload["mods"] = it_d.get("mods", {})
+		payload["sim_item"] = _sim_item(int(dragging.get("uid", -1)))
+		R.draw_drag_overlay(self, run, payload, preview)
+
+func _draw_lock_ring(rect: Rect2) -> void:
+	var edge: Rect2 = rect.grow(4.0)
+	R.rr(self, edge, Color(R.CYAN, 0.10), 14.0, R.CYAN, 3.5)
+	R.rr(self, edge.grow(-3.0), Color.TRANSPARENT, 11.0, Color(R.GOLD, 0.85), 1.5)

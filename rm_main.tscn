@@ -1,8 +1,9 @@
-[gd_scene load_steps=4 format=3]
+[gd_scene load_steps=5 format=3]
 
 [ext_resource type="Script" path="res://raid_matrix/rm_main.gd" id="1_main"]
 [ext_resource type="Script" path="res://raid_matrix/rm_board.gd" id="2_board"]
 [ext_resource type="Script" path="res://game/v4_sfx.gd" id="3_sfx"]
+[ext_resource type="Script" path="res://raid_matrix/rm_theater.gd" id="4_theater"]
 
 [node name="RMMain" type="Control"]
 layout_mode = 3
@@ -20,8 +21,16 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-mouse_filter = 2
 script = ExtResource("2_board")
+
+[node name="RMTheater" type="Control" parent="."]
+layout_mode = 1
+offset_left = 0.0
+offset_top = 44.0
+offset_right = 1920.0
+offset_bottom = 224.0
+mouse_filter = 2
+script = ExtResource("4_theater")
 
 [node name="V4Sfx" type="Node" parent="."]
 script = ExtResource("3_sfx")
