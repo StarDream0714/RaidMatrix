@@ -1,16 +1,17 @@
 extends Control
-## Raid Matrix 顶部 2D 团本剧场（1920×180，置于 y=44）：左 4 英雄梯队，中弹道与事件横幅，右 首领形象 + 状态信息区。
+## Raid Matrix 顶部 2D 紧凑对峙剧场（1920×112，置于 y=44）：左 4 英雄梯队，中弹道与事件横幅，右 首领形象 + 紧凑信息卡。
 ## 明亮星塔风（Light Airy Daylight Arena）：纯 _process(dt) + _draw()，零子节点；配色统一取 D.THEME_LIGHT。
 const D := preload("res://raid_matrix/rm_data.gd")
-const STAGE := Vector2(1920.0, 180.0)
+const STAGE := Vector2(1920.0, 112.0)
+const SKY_H := 82.0
 const HERO_X: Array[float] = [626.0, 456.0, 292.0, 128.0]  # 下标 = row，row0 主坦在最右直面 首领
-const HERO_Y := 92.0
-const HERO_SCALE := 0.78
-const HERO_BASE_Y := 148.0
-const BOSS_POS := Vector2(1165.0, 92.0)
-const BOSS_SCALE := 1.15
-const INFO_RECT := Rect2(1320.0, 14.0, 580.0, 152.0)
-const BOSS_SHAPES := {"boss_plague_digger": 0, "boss_corrupted_warden": 1, "boss_twin_frostflame": 2, "boss_frostflame_baal": 3, "boss_void_sentinel": 4, "boss_void_weaver": 5}
+const HERO_Y := 52.0
+const HERO_SCALE := 0.54
+const HERO_BASE_Y := 82.0
+const BOSS_POS := Vector2(1165.0, 54.0)
+const BOSS_SCALE := 0.76
+const INFO_RECT := Rect2(1320.0, 6.0, 588.0, 100.0)
+const BOSS_SHAPES := {"boss_plague_digger": 0, "boss_corrupted_warden": 1, "boss_twin_frostflame": 2, "boss_frostflame_baal": 3, "boss_void_sentinel": 4, "boss_void_weaver": 5, "boss_charred_butcher": 6, "boss_frost_sentry": 7, "boss_void_stalker": 8}
 const HERO_SHAPES := {"hero_paladin": 0, "hero_berserker": 1, "hero_arcanist": 2, "hero_priest": 3}
 # 天空 / 地平线 / 角色描边 / 轻柔地面投影（严禁脏黑阴影）
 const SKY_C := Color("#E4F0FC")
@@ -53,7 +54,7 @@ func clear_fx() -> void:
 	_orbs.clear(); _floats.clear(); _rings.clear(); _banners.clear(); _lunge.clear(); _flash.clear()
 	_shake_t = 0.0; hovered_skill = -1
 
-## 保留空壳：首领技能悬停由下方 1×8 技能盘接管，旧调用安全返回 -1。
+## 保留空壳：首领技能悬停由下方 2×8 首领技能盘接管，旧调用安全返回 -1。
 func hit_boss_skill(_pos: Vector2) -> int:
 	return -1
 
@@ -67,33 +68,33 @@ func _consume(e: Dictionary) -> void:
 	var kind: String = str(e.get("kind", ""))
 	if kind == "actor_action":
 		var r: int = int(e.get("row", 0))
-		_lunge["hero:%d" % r] = {"t": 0.0, "dur": 0.22, "dist": 18.0}
+		_lunge["hero:%d" % r] = {"t": 0.0, "dur": 0.22, "dist": 12.0}
 		var act: String = str(e.get("act", "attack"))
 		if act == "heal" or act == "shield":
 			var c: Color = HEAL_C if act == "heal" else SHIELD_C
 			var tr: int = int(e.get("target_row", r))
 			if tr == r:
-				_rings.append({"pos": Vector2(_hero_x(tr), HERO_BASE_Y), "t": 0.0, "dur": 0.35, "color": c, "r0": 8.0, "r1": 34.0})
+				_rings.append({"pos": Vector2(_hero_x(tr), HERO_BASE_Y), "t": 0.0, "dur": 0.35, "color": c, "r0": 6.0, "r1": 26.0})
 			else:
-				_orbs.append({"from": _hero_hi(r), "to": _hero_hi(tr), "t": 0.0, "dur": 0.3, "color": c, "size": 6.0})
+				_orbs.append({"from": _hero_hi(r), "to": _hero_hi(tr), "t": 0.0, "dur": 0.3, "color": c, "size": 5.0})
 		else:
-			_orbs.append({"from": _hero_hi(r), "to": BOSS_POS + Vector2(-18.0, -18.0), "t": 0.0, "dur": 0.26, "color": SHIELD_C if act == "freeze" else _hero_col(r), "size": 7.0})
+			_orbs.append({"from": _hero_hi(r), "to": BOSS_POS + Vector2(-14.0, -12.0), "t": 0.0, "dur": 0.26, "color": SHIELD_C if act == "freeze" else _hero_col(r), "size": 6.0})
 	elif kind == "boss_action":
-		_lunge["boss"] = {"t": 0.0, "dur": 0.24, "dist": 20.0}
+		_lunge["boss"] = {"t": 0.0, "dur": 0.24, "dist": 14.0}
 		var rows: Array = [int(e["row"])] if e.has("row") else ([0, 1, 2, 3] if e.get("all", false) else _front_rows())
 		for r in rows:
-			_orbs.append({"from": BOSS_POS + Vector2(-30.0, -16.0), "to": _hero_hi(int(r)), "t": 0.0, "dur": 0.3, "color": _skill_color(e), "size": 8.0})
+			_orbs.append({"from": BOSS_POS + Vector2(-22.0, -10.0), "to": _hero_hi(int(r)), "t": 0.0, "dur": 0.3, "color": _skill_color(e), "size": 7.0})
 	elif kind == "dmg_num" or kind == "heal_num":
 		var is_b: bool = kind == "dmg_num" and str(e.get("target", "")) == "boss"
 		var row: int = int(e.get("row", 0))
 		var key: String = "boss" if is_b else "hero:%d" % row
-		var at: Vector2 = (BOSS_POS + Vector2(0.0, -58.0)) if is_b else (_hero_hi(row) + Vector2(0.0, -30.0))
+		var at: Vector2 = (BOSS_POS + Vector2(0.0, -40.0)) if is_b else (_hero_hi(row) + Vector2(0.0, -22.0))
 		var val: float = float(e.get("val", e.get("value", 0.0)))
 		var dk: String = "heal" if kind == "heal_num" else str(e.get("kind", "crit" if bool(e.get("crit", false)) else "dmg"))
 		if kind == "dmg_num" and e.has("shield"):
 			var ab: int = int(e["shield"])
-			_floats.append({"pos": at + Vector2(20.0, -12.0), "txt": "-%d" % ab, "color": _num_col("shield"), "t": 0.0, "dur": 0.85})
-			_rings.append({"pos": Vector2(at.x, HERO_BASE_Y), "t": 0.0, "dur": 0.32, "color": SHIELD_C, "r0": 10.0, "r1": 38.0})
+			_floats.append({"pos": at + Vector2(16.0, -10.0), "txt": "-%d" % ab, "color": _num_col("shield"), "t": 0.0, "dur": 0.85})
+			_rings.append({"pos": Vector2(at.x, HERO_BASE_Y), "t": 0.0, "dur": 0.32, "color": SHIELD_C, "r0": 8.0, "r1": 30.0})
 		_flash[key] = 0.12
 		_shake_t = 0.0; _shake_dur = 0.18
 		_floats.append({"pos": at, "txt": _num_txt(val, dk), "color": _num_col(dk), "t": 0.0, "dur": 0.85})
@@ -140,7 +141,7 @@ func _skill_color(e: Dictionary) -> Color:
 	return SHIELD_C if nm.contains("霜") or nm.contains("凛冬") or nm.contains("禁锢") or nm.contains("封锁") else _s("boss_accent")
 
 func _hero_x(row: int) -> float: return HERO_X[clampi(row, 0, 3)]
-func _hero_hi(row: int) -> Vector2: return Vector2(_hero_x(row), HERO_Y - 30.0)
+func _hero_hi(row: int) -> Vector2: return Vector2(_hero_x(row), HERO_Y - 20.0)
 func _hero(row: int) -> Dictionary:
 	if run == null or run.sim == null: return {}
 	for h in run.sim.heroes:
@@ -175,7 +176,7 @@ func _process(dt: float) -> void:
 
 func _shake_off() -> Vector2:
 	if _shake_t <= 0.0: return Vector2.ZERO
-	return Vector2(sin(_t * 97.0) * 6.0 * (1.0 - clampf(_shake_t / _shake_dur, 0.0, 1.0)), 0.0)
+	return Vector2(sin(_t * 97.0) * 4.0 * (1.0 - clampf(_shake_t / _shake_dur, 0.0, 1.0)), 0.0)
 
 func _lunge_x(key: String, dir: float) -> float:
 	if not _lunge.has(key): return 0.0
@@ -240,8 +241,8 @@ func _pill_bg(col: Color) -> Color:
 # ── 绘制入口 ──────────────────────────────────────────────────────────────────
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, STAGE), SKY_C)
-	draw_rect(Rect2(0.0, 144.0, STAGE.x, 36.0), GROUND_C)
-	draw_line(Vector2(0.0, 144.0), Vector2(STAGE.x, 144.0), HORIZON_C, 2.0)
+	draw_rect(Rect2(0.0, SKY_H, STAGE.x, STAGE.y - SKY_H), GROUND_C)
+	draw_line(Vector2(0.0, SKY_H), Vector2(STAGE.x, SKY_H), HORIZON_C, 2.0)
 	if run == null or run.sim == null: return
 	var so: Vector2 = _shake_off()
 	for r in [3, 2, 1, 0]: _draw_hero(r, so)
@@ -250,7 +251,7 @@ func _draw() -> void:
 	_draw_info()
 	_draw_floats(so); _draw_banner()
 
-# ── 4 名英雄梯队（x 128..626，中心 y 92，比例 0.78）────────────────────────────
+# ── 4 名英雄梯队（x 128..626，中心 y 52，比例 0.54）────────────────────────────
 func _sprite(path: String) -> Texture2D:
 	if not _tex.has(path): _tex[path] = (load(path) as Texture2D) if ResourceLoader.exists(path) else null
 	return _tex[path]
@@ -260,9 +261,9 @@ func _draw_hero(row: int, so: Vector2) -> void:
 	if h.is_empty(): return
 	var alive: bool = _alive(h)
 	var cx: float = _hero_x(row) + so.x + _lunge_x("hero:%d" % row, 1.0)
-	var bob: float = sin(_t * 2.2 + float(row) * 0.9) * 2.5 if alive else 0.0
+	var bob: float = sin(_t * 2.2 + float(row) * 0.9) * 1.6 if alive else 0.0
 	var alpha: float = 1.0 if alive else 0.4
-	draw_circle(Vector2(cx, HERO_BASE_Y), 26.0, Color(SHADOW_C, SHADOW_C.a * alpha))
+	draw_circle(Vector2(cx, HERO_BASE_Y), 16.0, Color(SHADOW_C, SHADOW_C.a * alpha))
 	var fl: bool = _flash.has("hero:%d" % row)
 	draw_set_transform(Vector2(cx, HERO_Y + bob), 0.32 if not alive else 0.0, Vector2(HERO_SCALE, HERO_SCALE))
 	var tex: Texture2D = _sprite("res://assets/sprites/heroes/%s.png" % str(h.get("hero_id", "")))
@@ -270,7 +271,7 @@ func _draw_hero(row: int, so: Vector2) -> void:
 		var hh: float = 92.0 * tex.get_size().y / maxf(1.0, tex.get_size().x)
 		# 亮底描边：白色轮廓先画在底层，受击闪白覆盖其上
 		draw_texture_rect(tex, Rect2(-48.0, -51.0, 96.0, hh + 4.0), false, Color(INK, 0.9 * alpha))
-		draw_texture_rect(tex, Rect2(-46.0, -50.0, 92.0, hh), false, Color(1, 1, 1, alpha) if fl else Color(1, 1, 1, alpha))
+		draw_texture_rect(tex, Rect2(-46.0, -50.0, 92.0, hh), false, Color(1, 1, 1, alpha))
 	else:
 		_draw_hero_vec(HERO_SHAPES.get(str(h.get("hero_id", "")), 0), _hero_col(row), alpha, fl)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
@@ -311,60 +312,61 @@ func _draw_hero_vec(shape: int, col: Color, alpha: float, fl: bool) -> void:
 			draw_arc(Vector2(0, -38), 9.0, 0.0, TAU, 24, CRIT_C, 2.6)
 
 func _draw_hero_plate(row: int, h: Dictionary, cx: float, alive: bool) -> void:
-	# 名字（y 148..160）+ 血条（162..168）+ 盾条（169..173），严格落在 0..180 内
-	draw_string(D.ui_font(700), Vector2(cx - 60.0, 159.0), "%d号位 %s" % [row + 1, str(h.get("name", ""))], HORIZONTAL_ALIGNMENT_CENTER, 120.0, 14, _s("text") if alive else _s("muted"))
+	# 名牌与血盾条紧凑排在 y 84..109（名字 y 94 13px / 血条 y 97 h=5 / 盾条 y 103 h=4），严格落在 0..112 内
+	draw_string(D.ui_font(700), Vector2(cx - 60.0, 94.0), "%d号位 %s" % [row + 1, str(h.get("name", ""))], HORIZONTAL_ALIGNMENT_CENTER, 120.0, 13, _s("text") if alive else _s("muted"))
 	var mx: float = maxf(1.0, float(h.get("max_hp", 1.0)))
 	var hp: float = clampf(float(h.get("hp", 0.0)) / mx, 0.0, 1.0)
 	var sh: float = clampf(float(h.get("shield", 0.0)) / mx, 0.0, 1.0)
 	var bx: float = cx - 46.0
-	_box(bx, 162.0, 92.0, 6.0, _s("border"), 3.0, _s("border_strong"), 1.0)
-	if hp > 0.0: _box(bx, 162.0, maxf(6.0, 92.0 * hp), 6.0, HEAL_C if hp > 0.35 else WARN_C, 3.0)
-	_box(bx, 169.0, 92.0, 4.0, _s("border"), 2.0, _s("border_strong"), 1.0)
-	if sh > 0.0: _box(bx, 169.0, maxf(4.0, 92.0 * sh), 4.0, SHIELD_C, 2.0)
+	_box(bx, 97.0, 92.0, 5.0, _s("border"), 2.5, _s("border_strong"), 1.0)
+	if hp > 0.0: _box(bx, 97.0, maxf(5.0, 92.0 * hp), 5.0, HEAL_C if hp > 0.35 else WARN_C, 2.5)
+	_box(bx, 103.0, 92.0, 4.0, _s("border"), 2.0, _s("border_strong"), 1.0)
+	if sh > 0.0: _box(bx, 103.0, maxf(4.0, 92.0 * sh), 4.0, SHIELD_C, 2.0)
 	var tags: Array[String] = []
 	for pair in [["vuln", "易伤"], ["poison", "毒"], ["burn", "烧"], ["regen", "再生"]]:
 		if int(h.get(pair[0], 0)) > 0: tags.append(pair[1])
 	if not tags.is_empty():
-		_str_outlined(Vector2(cx - 46.0, 155.0), " ".join(tags), 92.0, 10, CRIT_C, 1.4)
+		_str_outlined(Vector2(cx - 46.0, 91.0), " ".join(tags), 92.0, 10, CRIT_C, 1.2)
 	var ht: Dictionary = run.sim.get_hate_target()
 	if alive and int(ht.get("row", -1)) == row:
+		# 头顶仇恨准星置于 y=18 绝不裁切
 		var pulse: float = 0.5 + 0.5 * sin(_t * 6.0)
-		var c: Vector2 = Vector2(cx, 38.0)
+		var c: Vector2 = Vector2(cx, 18.0)
 		var rc: Color = Color(0.88, 0.11, 0.28, 0.55 + 0.45 * pulse)
-		draw_arc(c, 9.0 + pulse * 2.0, 0.0, TAU, 20, rc, 2.2)
+		draw_arc(c, 8.0 + pulse * 2.0, 0.0, TAU, 20, rc, 2.2)
 		for d in [Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN]:
-			draw_line(c + d * 8.0, c + d * (15.0 + pulse * 2.0), rc, 2.2)
+			draw_line(c + d * 7.0, c + d * (13.0 + pulse * 2.0), rc, 2.2)
 		if float(h.get("taunt_t", 0.0)) > 0.0:
-			_str_outlined(Vector2(cx - 30.0, 22.0), "嘲讽", 60.0, 12, WARN_C, 1.6)
+			_str_outlined(Vector2(cx - 30.0, 36.0), "嘲讽", 60.0, 11, WARN_C, 1.4)
 
-# ── 首领形象（x 1165, y 92，比例 1.15）────────────────────────────────────────
+# ── 首领形象（x 1165, y 54，比例 0.76）─────────────────────────────────────────
 func _draw_boss(so: Vector2) -> void:
 	var b: Dictionary = run.sim.boss
 	var p: Vector2 = BOSS_POS + so + Vector2(_lunge_x("boss", -1.0), 0.0)
 	var casting: bool = b.get("skills", []).any(func(s: Dictionary) -> bool: return bool(s.get("casting", false)))
 	var fl: bool = _flash.has("boss")
-	draw_circle(Vector2(p.x, HERO_BASE_Y), 52.0, SHADOW_C)
+	draw_circle(Vector2(p.x, HERO_BASE_Y), 36.0, SHADOW_C)
 	if casting:
 		var pr: float = 0.0
 		for s in b.get("skills", []):
 			if bool(s.get("casting", false)): pr = maxf(pr, 1.0 - float(s.get("cast_rem", 0.0)) / maxf(0.01, float(s.get("cast_time", 1.0))))
-		draw_arc(Vector2(p.x, HERO_BASE_Y), 44.0 + 34.0 * clampf(pr, 0.0, 1.0), 0.0, TAU, 40, Color(0.88, 0.11, 0.28, 0.85), 3.5)
-		draw_circle(p, 40.0, Color(0.88, 0.11, 0.28, 0.08 + 0.05 * sin(_t * 30.0)))
-	draw_set_transform(p + Vector2(sin(_t * 40.0) * 2.0 if casting else 0.0, 0.0), 0.0, Vector2(BOSS_SCALE, BOSS_SCALE))
+		draw_arc(Vector2(p.x, HERO_BASE_Y), 30.0 + 22.0 * clampf(pr, 0.0, 1.0), 0.0, TAU, 40, Color(0.88, 0.11, 0.28, 0.85), 3.0)
+		draw_circle(p, 30.0, Color(0.88, 0.11, 0.28, 0.08 + 0.05 * sin(_t * 30.0)))
+	draw_set_transform(p + Vector2(sin(_t * 40.0) * 1.5 if casting else 0.0, 0.0), 0.0, Vector2(BOSS_SCALE, BOSS_SCALE))
 	var tex: Texture2D = _sprite("res://assets/sprites/bosses/%s.png" % str(b.get("id", "")))
 	if tex != null:
 		var th: float = 96.0 * tex.get_size().y / maxf(1.0, tex.get_size().x)
 		draw_texture_rect(tex, Rect2(-50.0, -50.0, 100.0, th + 4.0), false, Color(INK, 0.85))
-		draw_texture_rect(tex, Rect2(-48.0, -48.0, 96.0, th), false, Color(1.0, 1.0, 1.0) if fl else Color(1, 1, 1))
+		draw_texture_rect(tex, Rect2(-48.0, -48.0, 96.0, th), false, Color(1, 1, 1))
 	else:
 		_draw_boss_vec(BOSS_SHAPES.get(str(b.get("id", "")), 0), fl)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-	if float(b.get("exposed_t", 0.0)) > 0.0:  # 头顶晕眩星环（y ≈ 38..66）
-		var sy: float = 52.0
+	if float(b.get("exposed_t", 0.0)) > 0.0:  # 头顶晕眩星环 y=22，绝不裁切
+		var sy: float = 22.0
 		for i in 3:
 			var a: float = _t * 3.0 + float(i) * TAU / 3.0
-			_disc(Vector2(p.x + cos(a) * 24.0, sy + sin(a) * 5.0), 4.5, CRIT_C, 1.4)
-		draw_arc(Vector2(p.x, sy), 24.0, 0.0, TAU, 24, Color(0.85, 0.47, 0.02, 0.55), 2.0)
+			_disc(Vector2(p.x + cos(a) * 18.0, sy + sin(a) * 4.0), 3.5, CRIT_C, 1.2)
+		draw_arc(Vector2(p.x, sy), 18.0, 0.0, TAU, 24, Color(0.85, 0.47, 0.02, 0.55), 2.0)
 
 func _draw_boss_vec(shape: int, fl: bool) -> void:
 	var dim: float = 1.45 if fl else 1.0
@@ -407,11 +409,39 @@ func _draw_boss_vec(shape: int, fl: bool) -> void:
 				_line(Vector2(sx * 8.0, 8.0 + k * 8.0), Vector2(sx * 44.0, -12.0 + k * 24.0), Color("#A78BFA") * dim, 3.0)
 			_disc(Vector2(0, 10), 20.0, Color(0.3, 0.16, 0.52) * dim); _disc(Vector2(0, -16), 12.0, Color(0.42, 0.22, 0.64) * dim)
 			for i in 3: _disc(Vector2(-8 + float(i) * 8.0, -16), 2.5, Color("#E879F9"), 0.0)
+		6:  # 焦骨屠夫：粗壮焦红身躯 + 弯月骨刀 + 橙焰双角
+			poly.call([Vector2(-34, 36), Vector2(-30, -6), Vector2(-16, -26), Vector2(16, -26), Vector2(30, -6), Vector2(34, 36)], Color("#7F1D1D") * dim)
+			poly.call([Vector2(-18, -22), Vector2(0, -54), Vector2(18, -22)], Color("#DC2626") * dim)
+			for sx in [-1.0, 1.0]:
+				poly.call([Vector2(sx * 14, -30), Vector2(sx * 34, -62), Vector2(sx * 22, -26)], Color("#FB923C"))
+			_disc(Vector2(0, -8), 12.0, Color("#1C1917"))
+			_disc(Vector2(-4, -9), 2.8, Color("#FDBA74"), 0.0); _disc(Vector2(4, -9), 2.8, Color("#FDBA74"), 0.0)
+			_line(Vector2(38, -34), Vector2(44, 38), Color("#E7E5E4"), 5.0)
+			draw_arc(Vector2(22, -10), 26.0, -1.1, 1.1, 18, INK, 11.0)
+			draw_arc(Vector2(22, -10), 26.0, -1.1, 1.1, 18, Color("#F5F5F4") * dim, 7.0)
+		7:  # 霜刃巡卫：冰蓝重甲卫士 + 高耸晶冰长枪 + 发光青色护目镜
+			poly.call([Vector2(-30, 36), Vector2(-34, -4), Vector2(-24, -30), Vector2(24, -30), Vector2(34, -4), Vector2(30, 36)], Color("#1E3A8A") * dim)
+			poly.call([Vector2(-20, -20), Vector2(-20, 22), Vector2(-34, 16), Vector2(-34, -10)], Color("#60A5FA") * dim)
+			poly.call([Vector2(20, -20), Vector2(20, 22), Vector2(34, 16), Vector2(34, -10)], Color("#60A5FA") * dim)
+			_rect(Rect2(-16, -40, 32, 24), Color("#93C5FD") * dim, 2.2)
+			_rect(Rect2(-14, -30, 28, 8), Color("#0E7490"), 1.6)
+			_rect(Rect2(-11, -27, 22, 3), Color("#22D3EE"), 0.0)
+			_line(Vector2(44, -66), Vector2(44, 44), Color("#BAE6FD"), 5.0)
+			poly.call([Vector2(36, -66), Vector2(44, -90), Vector2(52, -66), Vector2(44, -58)], Color("#38BDF8"))
+			_poly([Vector2(38, -62), Vector2(44, -76), Vector2(50, -62), Vector2(44, -54)], Color("#E0F2FE"), 0.0)
+		8:  # 虚空掠食者：紫黑虚空猎犬剪影 + 锯齿背刺 + 三只洋红光眼
+			poly.call([Vector2(-16, 30), Vector2(-8, -8), Vector2(18, -22), Vector2(44, -12), Vector2(56, 2), Vector2(44, 10), Vector2(20, 10), Vector2(12, 34), Vector2(2, 34), Vector2(4, 12), Vector2(-8, 32)], Color("#1E1B4B") * dim)
+			for i in 5:
+				var bx: float = -8.0 + float(i) * 9.0
+				poly.call([Vector2(bx - 5, -14 - i * 3), Vector2(bx, -40 - i * 3), Vector2(bx + 5, -16 - i * 3)], Color("#7C3AED") * dim)
+			poly.call([Vector2(50, -2), Vector2(70, 6), Vector2(52, 14)], Color("#1E1B4B") * dim)
+			_disc(Vector2(40, -10), 3.2, Color("#F472B6"), 0.0); _disc(Vector2(48, -6), 2.6, Color("#F472B6"), 0.0); _disc(Vector2(40, 2), 2.6, Color("#E879F9"), 0.0)
+			_line(Vector2(-4, 32), Vector2(-14, 44), Color("#3B0764"), 4.0); _line(Vector2(8, 34), Vector2(16, 45), Color("#3B0764"), 4.0)
 		_:
 			_disc(Vector2(0, 0), 32.0, Color(0.36, 0.44, 0.56) * dim); _disc(Vector2(0, -4), 12.0, Color(0.14, 0.16, 0.22))
 			_disc(Vector2(-6, -6), 3.0, Color("#F87171"), 0.0); _disc(Vector2(6, -6), 3.0, Color("#F87171"), 0.0)
 
-# ── 首领状态信息区（x 1320..1900, y 14..166）──────────────────────────────────
+# ── 紧凑首领信息卡（x 1320..1908, y 6..106，内部 4 行紧凑排布无重叠）──────────────
 func _bar(r: Rect2, ratio: float, col: Color, track: Color, rad: float) -> void:
 	_box(r.position.x, r.position.y, r.size.x, r.size.y, track, rad)
 	if ratio > 0.0:
@@ -424,65 +454,73 @@ func _draw_info() -> void:
 	var w: float = INFO_RECT.size.x
 	var h: float = INFO_RECT.size.y
 	var ix: float = x + 14.0
-	var ir: float = x + w - 14.0  # 右侧对齐基准（1900 - 14）
+	var ir: float = x + w - 14.0
 	var iw: float = ir - ix
 	_box(x, y, w, h, _s("surface"), 10.0, _s("border"), 1.0)
 	_box(x, y + 8.0, 4.0, h - 16.0, _s("boss_accent"), 2.0)
 	var tm: float = float(run.sim.time)
-	# 行 1（y 14..42）：首领名 + 第 X 幕 + 右对齐战斗时间
-	draw_string(D.ui_font(700), Vector2(ix, y + 29.0), str(b.get("name", "")), HORIZONTAL_ALIGNMENT_LEFT, 310.0, 25, _s("text"))
-	draw_string(D.ui_font(500), Vector2(ix + 310.0, y + 27.0), "第 %d 幕" % (int(run.current_act()) if run != null else int(b.get("act", 1))), HORIZONTAL_ALIGNMENT_LEFT, 100.0, 16, _s("muted"))
-	draw_string(D.ui_font(700), Vector2(ir - 120.0, y + 28.0), "%02d:%04.1f" % [int(tm) / 60, fmod(tm, 60.0)], HORIZONTAL_ALIGNMENT_RIGHT, 120.0, 16, _s("text"))
-	# 行 2（y 46..66）：大血条 + 生命数字
+	# 行 1（y+6）：首领名 19px 粗体 + 第X幕 + 阶段标 + 右对齐计时
+	var nx: float = ix
+	draw_string(D.ui_font(700), Vector2(nx, y + 20.0), str(b.get("name", "")), HORIZONTAL_ALIGNMENT_LEFT, 220.0, 19, _s("text"))
+	nx += 220.0
+	var act_txt: String = "第%d幕" % (int(run.current_act()) if run != null else int(b.get("act", 1)))
+	nx += _pill(Vector2(nx, y + 5.0), act_txt, _pill_bg(_s("muted")), _s("border_strong"), _s("muted"), 12) + 6.0
+	if int(b.get("phase_idx", 1)) >= 2:
+		nx += _pill(Vector2(nx, y + 5.0), "二阶段", _s("boss_accent"), _s("boss_accent"), Color.WHITE, 12) + 6.0
+	elif not (b.get("phase2_def", {}) as Dictionary).is_empty():
+		nx += _pill(Vector2(nx, y + 5.0), "50％转阶段", _pill_bg(EXPOSED_C), EXPOSED_C, EXPOSED_C, 12) + 6.0
+	draw_string(D.ui_font(700), Vector2(ir - 110.0, y + 20.0), "%02d:%04.1f" % [int(tm) / 60, fmod(tm, 60.0)], HORIZONTAL_ALIGNMENT_RIGHT, 110.0, 15, _s("text"))
+	# 行 2（y+28, h=17）：大血条（内部左 生命 X/Y，右 护盾 Z 与 N％）
 	var mx: float = maxf(1.0, float(b.get("max_hp", 1.0)))
 	var hp: float = clampf(float(b.get("hp", 0.0)) / mx, 0.0, 1.0)
-	_bar(Rect2(ix, y + 36.0, iw, 20.0), hp, _s("boss_accent"), Color("#E2ECF7"), 10.0)
-	draw_string(D.ui_font(700), Vector2(ix + 10.0, y + 52.0), "生命 %d / %d" % [int(b.get("hp", 0.0)), int(mx)], HORIZONTAL_ALIGNMENT_LEFT, 320.0, 15, _s("text"))
-	draw_string(D.ui_font(700), Vector2(ir - 70.0, y + 52.0), "%d％" % int(roundf(hp * 100.0)), HORIZONTAL_ALIGNMENT_RIGHT, 70.0, 15, _s("text"))
-	# 行 3（y 62..74）：护盾蓝条
-	var sh: float = float(b.get("shield", 0.0))
-	_bar(Rect2(ix, y + 62.0, iw, 12.0), sh / mx, SHIELD_C, Color("#E2ECF7"), 6.0)
-	draw_string(D.ui_font(500), Vector2(ix + 6.0, y + 72.0), "护盾 %d" % int(sh), HORIZONTAL_ALIGNMENT_LEFT, 180.0, 15, _s("text"))
-	# 行 4（y 78..100）：状态标签行
+	_bar(Rect2(ix, y + 28.0, iw, 17.0), hp, _s("boss_accent"), Color("#E2ECF7"), 8.5)
+	draw_string(D.ui_font(700), Vector2(ix + 10.0, y + 40.5), "生命 %d/%d" % [int(b.get("hp", 0.0)), int(mx)], HORIZONTAL_ALIGNMENT_LEFT, 260.0, 12, _s("text"))
+	var sh: int = int(float(b.get("shield", 0.0)))
+	var sh_txt: String = "护盾 %d" % sh if sh > 0 else ""
+	var pct_txt: String = "%d％" % int(roundf(hp * 100.0))
+	var right_txt: String = (sh_txt + "  " + pct_txt) if sh_txt != "" else pct_txt
+	draw_string(D.ui_font(700), Vector2(ir - 240.0, y + 40.5), right_txt, HORIZONTAL_ALIGNMENT_RIGHT, 232.0, 12, _s("text"))
+	# 行 3（y+50）：状态胶囊（灼烧/剧毒/再生/暴露/狂暴，紧凑 12px）
 	var tx: float = ix
-	if int(b.get("burn", 0)) > 0: tx += _pill(Vector2(tx, y + 78.0), "灼烧 %d" % int(b.get("burn", 0)), _pill_bg(BURN_C), BURN_C, BURN_C, 14) + 6.0
-	if int(b.get("poison", 0)) > 0: tx += _pill(Vector2(tx, y + 78.0), "剧毒 %d" % int(b.get("poison", 0)), _pill_bg(POISON_C), POISON_C, POISON_C, 14) + 6.0
-	if float(b.get("exposed_t", 0.0)) > 0.0: tx += _pill(Vector2(tx, y + 78.0), "暴露", _pill_bg(EXPOSED_C), EXPOSED_C, _s("gold"), 14) + 6.0
-	if int(b.get("enrage_stacks", 0)) > 0: tx += _pill(Vector2(tx, y + 78.0), "狂暴 ×%d" % int(b.get("enrage_stacks", 0)), _pill_bg(ENRAGE_C), ENRAGE_C, ENRAGE_C, 14)
-	if tx == ix: draw_string(D.ui_font(500), Vector2(ix, y + 95.0), "无异常状态", HORIZONTAL_ALIGNMENT_LEFT, 200.0, 14, _s("muted"))
-	# 底部（y 108..140）：30s 软狂暴进度条
+	if int(b.get("burn", 0)) > 0: tx += _pill(Vector2(tx, y + 50.0), "灼烧 %d" % int(b.get("burn", 0)), _pill_bg(BURN_C), BURN_C, BURN_C, 12) + 4.0
+	if int(b.get("poison", 0)) > 0: tx += _pill(Vector2(tx, y + 50.0), "剧毒 %d" % int(b.get("poison", 0)), _pill_bg(POISON_C), POISON_C, POISON_C, 12) + 4.0
+	if int(b.get("regen", 0)) > 0: tx += _pill(Vector2(tx, y + 50.0), "再生 %d" % int(b.get("regen", 0)), _pill_bg(HEAL_C), HEAL_C, HEAL_C, 12) + 4.0
+	if float(b.get("exposed_t", 0.0)) > 0.0: tx += _pill(Vector2(tx, y + 50.0), "暴露", _pill_bg(EXPOSED_C), EXPOSED_C, _s("gold"), 12) + 4.0
+	if int(b.get("enrage_stacks", 0)) > 0: tx += _pill(Vector2(tx, y + 50.0), "狂暴 ×%d" % int(b.get("enrage_stacks", 0)), _pill_bg(ENRAGE_C), ENRAGE_C, ENRAGE_C, 12)
+	if tx == ix: draw_string(D.ui_font(500), Vector2(ix, y + 62.0), "无异常状态", HORIZONTAL_ALIGNMENT_LEFT, 200.0, 12, _s("muted"))
+	# 行 4（y+76, h=8）：30 秒软狂暴进度条 + 底部极简提示（y+96 12px）
 	var enr: bool = tm >= D.ENRAGE_TIME
-	_bar(Rect2(ix, y + 106.0, iw, 10.0), tm / D.ENRAGE_TIME, WARN_C if enr else _s("border_strong"), Color("#E2ECF7"), 5.0)
+	_bar(Rect2(ix, y + 76.0, iw, 8.0), tm / D.ENRAGE_TIME, WARN_C if enr else _s("border_strong"), Color("#E2ECF7"), 4.0)
 	if enr:
-		_box(ix, y + 106.0, iw * clampf((tm - D.ENRAGE_TIME) / D.ENRAGE_TIME, 0.0, 1.0), 10.0, ENRAGE_C, 5.0)
-	draw_string(D.ui_font(500), Vector2(ix, y + 130.0), "软狂暴 30s", HORIZONTAL_ALIGNMENT_LEFT, 200.0, 13, _s("muted"))
+		_box(ix, y + 76.0, iw * clampf((tm - D.ENRAGE_TIME) / D.ENRAGE_TIME, 0.0, 1.0), 8.0, ENRAGE_C, 4.0)
+	draw_string(D.ui_font(500), Vector2(ix, y + 96.0), "软狂暴 30s", HORIZONTAL_ALIGNMENT_LEFT, 200.0, 12, _s("muted"))
 	var lbl: String = ("软狂暴 %.1fs" % maxf(0.0, D.ENRAGE_TIME - tm)) if not enr else ("软狂暴！%.0fs 攻击 +5％" % D.ENRAGE_STEP)
-	draw_string(D.ui_font(700 if enr else 500), Vector2(ir - 260.0, y + 130.0), lbl, HORIZONTAL_ALIGNMENT_RIGHT, 260.0, 14, WARN_C if enr else _s("text"))
+	draw_string(D.ui_font(700 if enr else 500), Vector2(ir - 260.0, y + 96.0), lbl, HORIZONTAL_ALIGNMENT_RIGHT, 260.0, 12, WARN_C if enr else _s("text"))
 
 # ── 特效层 ────────────────────────────────────────────────────────────────────
 func _draw_orbs(so: Vector2) -> void:
 	for o in _orbs:
 		var k: float = clampf(float(o["t"]) / float(o["dur"]), 0.0, 1.0)
-		var p: Vector2 = (o["from"] as Vector2).lerp(o["to"], k) + so + Vector2(0.0, -sin(k * PI) * 16.0)
+		var p: Vector2 = (o["from"] as Vector2).lerp(o["to"], k) + so + Vector2(0.0, -sin(k * PI) * 10.0)
 		var c: Color = o["color"]
-		draw_circle(p, float(o["size"]) + 4.0, Color(c.r, c.g, c.b, 0.25)); draw_circle(p, float(o["size"]) * 0.6, c)
+		draw_circle(p, float(o["size"]) + 3.0, Color(c.r, c.g, c.b, 0.25)); draw_circle(p, float(o["size"]) * 0.6, c)
 
 func _draw_rings(so: Vector2) -> void:
 	for rg in _rings:
 		var k: float = clampf(float(rg["t"]) / float(rg["dur"]), 0.0, 1.0)
 		var c: Color = rg["color"]
-		draw_arc((rg["pos"] as Vector2) + so, lerpf(float(rg["r0"]), float(rg["r1"]), k), 0.0, TAU, 24, Color(c.r, c.g, c.b, 1.0 - k), 3.0)
+		draw_arc((rg["pos"] as Vector2) + so, lerpf(float(rg["r0"]), float(rg["r1"]), k), 0.0, TAU, 24, Color(c.r, c.g, c.b, 1.0 - k), 2.5)
 
 func _draw_floats(so: Vector2) -> void:
 	var f: Font = D.ui_font(700)
 	for fl in _floats:
 		var k: float = clampf(float(fl["t"]) / float(fl["dur"]), 0.0, 1.0)
 		var txt: String = str(fl["txt"])
-		var p: Vector2 = (fl["pos"] as Vector2) + so + Vector2(0.0, -36.0 * k)
+		var p: Vector2 = (fl["pos"] as Vector2) + so + Vector2(0.0, -24.0 * k)
+		p.y = maxf(20.0, p.y)
 		var c: Color = fl["color"]
-		var sz: int = 24 if txt.ends_with("!") else 18
+		var sz: int = 20 if txt.ends_with("!") else 15
 		var a: float = 1.0 - k * k
-		# 极轻白光晕：偏移 1px + 8 向微扩，确保白/浅蓝底上锐利可读
 		for k2 in 8:
 			var ang: float = float(k2) * PI * 0.25
 			draw_string(f, p + Vector2(-48.0, 1.0) + Vector2(cos(ang), sin(ang)), txt, HORIZONTAL_ALIGNMENT_CENTER, 96.0, sz, Color(FLOAT_GLOW, FLOAT_GLOW.a * a))
@@ -495,8 +533,7 @@ func _draw_banner() -> void:
 	var a: float = clampf(minf(k * 8.0, (1.0 - k) * 5.0), 0.0, 1.0)
 	var bg: Color = bn["bg"]
 	var fg: Color = bn["fg"]
-	var w: float = clampf(320.0 + float(str(bn["text"]).length()) * 16.0, 320.0, 760.0)
-	var r: Rect2 = Rect2(895.0 - w * 0.5, 42.0, w, 44.0)  # 居中 x 740..1050，垂直中心 y≈64
-	# 明亮胶囊卡片：白底 + 语义描边 + 语义浅色文字，零脏黑块
-	_box(r.position.x, r.position.y, w, r.size.y, Color(_s("surface"), a), 22.0, Color(bg, 0.9 * a), 2.0)
-	draw_string(D.ui_font(700), Vector2(r.position.x, 73.0), str(bn["text"]), HORIZONTAL_ALIGNMENT_CENTER, w, 24, Color(fg, a))
+	var w: float = clampf(300.0 + float(str(bn["text"]).length()) * 15.0, 300.0, 720.0)
+	var r: Rect2 = Rect2(895.0 - w * 0.5, 24.0, w, 40.0)  # 居中 x 740..1050，y=24..64，不遮挡右侧信息卡
+	_box(r.position.x, r.position.y, w, r.size.y, Color(_s("surface"), a), 20.0, Color(bg, 0.9 * a), 2.0)
+	draw_string(D.ui_font(700), Vector2(r.position.x, 51.0), str(bn["text"]), HORIZONTAL_ALIGNMENT_CENTER, w, 22, Color(fg, a))

@@ -5,6 +5,7 @@ signal state_synced(snap: Dictionary)
 signal combat_started(seed_val: int, snap: Dictionary)
 signal action_received(peer_id: int, action: Dictionary)
 signal connection_failed(reason: String)
+signal speed_synced(spd: int, is_paused: bool)
 
 enum Mode { SOLO_ALL = 0, SOLO_AI = 1, HOST = 2, CLIENT = 3 }
 const DEFAULT_PORT := 7777
@@ -36,6 +37,13 @@ func is_host_or_solo() -> bool:
 
 func is_multiplayer() -> bool:
 	return mode == Mode.HOST or mode == Mode.CLIENT
+
+func is_client() -> bool:
+	return mode == Mode.CLIENT
+
+func broadcast_speed(spd: int, is_paused: bool) -> void:
+	if mode == Mode.HOST and is_multiplayer():
+		_rpc_speed.rpc(spd, is_paused)
 
 func can_control_row(row: int) -> bool:
 	if mode == Mode.SOLO_ALL:
@@ -229,6 +237,10 @@ func _rpc_snapshot(snap: Dictionary) -> void:
 func _rpc_start_combat(seed_val: int, snap: Dictionary) -> void:
 	in_lobby = false
 	combat_started.emit(seed_val, snap)
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_speed(spd: int, is_paused: bool) -> void:
+	speed_synced.emit(spd, is_paused)
 
 # ── 连接事件与内部辅助 ────────────────────────────────────────────────────────
 func _on_peer_connected(_id: int) -> void:

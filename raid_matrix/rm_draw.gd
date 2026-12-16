@@ -7,24 +7,28 @@ const E := preload("res://raid_matrix/rm_effects.gd")
 
 # ── 布局常量（rm_board.gd / rm_main.gd 复用做输入命中）──────────────────────────
 const TOP_HUD_H := 44.0
-const WORK_Y := 232.0
-const BOSS_Y := 232.0
-const BOSS_H := 128.0
-const COL_HDR_Y := 366.0
+const WORK_Y := 160.0
+const BOSS_Y := 160.0
+const BOSS_ROW_H := 95.0
+const BOSS_ROW_GAP := 6.0
+const BOSS_H := 196.0
+const COL_HDR_Y := 360.0
 const COL_HDR_H := 26.0
 const HERO_X := 12.0
-const HERO_W := 200.0
-const GRID_X := 224.0
-const GRID_Y := 398.0
-const CELL_W := 140.0
-const CELL_H := 160.0
-const COL_GAP := 8.0
+const HERO_W := 286.0
+const GRID_X := 308.0
+const GRID_Y := 390.0
+const CELL_W := 128.0
+const CELL_H := 162.0
+const COL_GAP := 6.0
 const ROW_GAP := 10.0
-const RIGHT_RECT := Rect2(1412.0, 232.0, 496.0, 836.0)
-# 背包展开于首领 1×8 行正上方（y=208..392），绝不遮挡 1~4 号位矩阵行；B1..B8 与 C1..C8 同列对齐
-const BAG_RECT := Rect2(216.0, 224.0, 1192.0, 170.0)
-const BAG_Y := 256.0
-const BAG_CELL_H := 132.0
+const RIGHT_RECT := Rect2(1386.0, 160.0, 522.0, 910.0)
+# 主画面内嵌「个人奇遇 3 选 1」与「首领单件掉落」区域：位于 4×8 矩阵正上方，不遮挡 4 名英雄
+const ENCOUNTER_RECT := Rect2(12.0, 160.0, 1362.0, 226.0)
+# 背包展开于首领 1×8 行正上方，绝不遮挡 1~4 号位矩阵行；B1..B8 与 C1..C8 同列对齐
+const BAG_RECT := Rect2(300.0, 160.0, 1082.0, 224.0)
+const BAG_Y := 204.0
+const BAG_CELL_H := 162.0
 
 # ── 明亮星塔风色板（对齐 D.THEME_LIGHT）────────────────────────────────────────
 const BG := Color("#EEF4FB")
@@ -54,7 +58,7 @@ const ROLES := {"TANK": "坦克", "MELEE": "近战", "CASTER": "法系", "HEALER
 const OPP := {"LEFT": "RIGHT", "RIGHT": "LEFT", "UP": "DOWN", "DOWN": "UP"}
 const ARROWS := {"UP": "↑", "DOWN": "↓", "LEFT": "←", "RIGHT": "→"}
 const BOSS_TARGETS := {"HATE_TARGET": "仇恨", "ALL_ALLIES": "全队", "FRONT_TWO": "前排", "FRONT": "前排", "BACK": "后排", "ROW_0": "1号位", "ROW_1": "2号位", "ROW_2": "3号位", "ROW_3": "4号位", "COLUMN_0": "C1", "COLUMN_1": "C2", "COLUMN_2": "C3", "COLUMN_3": "C4", "COLUMN_4": "C5", "COLUMN_5": "C6", "COLUMN_6": "C7", "COLUMN_7": "C8"}
-const BADGE_COLORS := {"dmg": RED, "burn": BURN, "poison": POISON, "heal": GREEN, "regen": Color("#10B981"), "shield": ICE}
+const BADGE_COLORS := {"dmg": RED, "burn": BURN, "poison": POISON, "heal": GREEN, "regen": Color("#10B981"), "shield": ICE, "vuln": VIOLET, "freeze": ICE, "charge": CYAN, "haste": GOLD, "slow": VIOLET}
 
 # ── 公共图元 ──────────────────────────────────────────────────────────────────
 static func rr(c: CanvasItem, rect: Rect2, fill: Color, rad: float, border: Color = Color.TRANSPARENT, bw: float = 0.0) -> void:
@@ -110,6 +114,21 @@ static func _dash_box(c: CanvasItem, r: Rect2, col: Color, w: float = 2.0) -> vo
 static func _pulse(rate: float = 0.004) -> float:
 	return 0.55 + 0.45 * absf(sin(Time.get_ticks_msec() * rate))
 
+## 大巴扎式冷却遮罩：卡片边框内侧从底部向上平滑升起半透明遮罩，顶部画亮色液面线。
+## 绘制层级位于纯白底色之上、稀有度外框/图标/文字/价格胶囊之下。
+static func _draw_cd_veil(c: CanvasItem, rect: Rect2, ratio: float, veil_col: Color = Color(1.0, 0.80, 0.12, 0.28), line_col: Color = Color("#F59E0B", 0.88), inset: float = 5.5) -> void:
+	var k: float = clampf(ratio, 0.0, 1.0)
+	if k <= 0.002: return
+	var inner: Rect2 = rect.grow(-inset)
+	var rad: float = minf(6.0, inner.size.x * 0.5)
+	var h: float = inner.size.y * k
+	var veil: Rect2 = Rect2(inner.position.x, inner.end.y - h, inner.size.x, maxf(2.0, h))
+	rr(c, veil, veil_col, rad)
+	if k < 0.998:
+		var ly: float = inner.end.y - h
+		if k * inner.size.y >= 1.5:
+			c.draw_line(Vector2(inner.position.x, ly), Vector2(inner.end.x, ly), line_col, 2.5, true)
+
 # ── 几何辅助 ──────────────────────────────────────────────────────────────────
 static func cell_rect(row: int, col: int, size: int = 1) -> Rect2:
 	return Rect2(GRID_X + float(col) * (CELL_W + COL_GAP), GRID_Y + float(row) * (CELL_H + ROW_GAP), CELL_W * float(size) + COL_GAP * float(size - 1), CELL_H)
@@ -117,15 +136,19 @@ static func cell_rect(row: int, col: int, size: int = 1) -> Rect2:
 static func boss_header_rect() -> Rect2:
 	return Rect2(HERO_X, BOSS_Y, HERO_W, BOSS_H)
 
-static func boss_cell_rect(col: int, size: int = 1) -> Rect2:
-	return Rect2(GRID_X + float(col) * (CELL_W + COL_GAP), BOSS_Y, CELL_W * float(size) + COL_GAP * float(maxi(0, size - 1)), BOSS_H)
+static func boss_cell_rect(col: int, size: int = 1, row: int = 0) -> Rect2:
+	return Rect2(GRID_X + float(col) * (CELL_W + COL_GAP), BOSS_Y + float(row) * (BOSS_ROW_H + BOSS_ROW_GAP), CELL_W * float(size) + COL_GAP * float(maxi(0, size - 1)), BOSS_ROW_H)
+
+## 首领行头（286×196）内 y=BOSS_Y+96 处横排最多 3 枚天赋徽章（84×24，间距 5，左起 HERO_X+12）。
+static func boss_talent_rect(idx: int) -> Rect2:
+	return Rect2(HERO_X + 12.0 + float(clampi(idx, 0, 2)) * 89.0, BOSS_Y + 96.0, 84.0, 24.0)
 
 static func hero_rect(row: int) -> Rect2:
 	return Rect2(HERO_X, GRID_Y + float(row) * (CELL_H + ROW_GAP), HERO_W, CELL_H)
 
 static func swap_btn_rect(row: int) -> Rect2:
 	var r: Rect2 = hero_rect(row)
-	return Rect2(r.end.x - 86.0, r.end.y - 34.0, 80.0, 28.0)
+	return Rect2(r.end.x - 86.0, r.end.y - 32.0, 74.0, 24.0)
 
 static func bag_cell_rect(col: int, size: int = 1) -> Rect2:
 	return Rect2(GRID_X + float(col) * (CELL_W + COL_GAP), BAG_Y, CELL_W * float(size) + COL_GAP * float(size - 1), BAG_CELL_H)
@@ -133,8 +156,13 @@ static func bag_cell_rect(col: int, size: int = 1) -> Rect2:
 static func bag_close_rect() -> Rect2:
 	return Rect2(BAG_RECT.end.x - 38.0, BAG_RECT.position.y + 4.0, 30.0, 28.0)
 
-static func relic_rect(idx: int) -> Rect2:
-	return Rect2(576.0 + float(idx) * 104.0, 6.0, 96.0, 32.0)
+## 第 r 行第 idx 个个人技能徽章（宽 41、高 22、间距 3；6 个单行排满 y+102，绝不折行挤占状态区）。
+static func hero_skill_rect(row: int, idx: int) -> Rect2:
+	var r: Rect2 = hero_rect(row)
+	return Rect2(r.position.x + 11.0 + float(clampi(idx, 0, 5)) * 44.0, r.position.y + 102.0, 41.0, 22.0)
+
+static func _skill_abbr(sid: String) -> String:
+	return str(D.SKILLS.get(sid, {}).get("name", sid)).substr(0, 2)
 
 static func _sim_by_uid(run: RefCounted, uid: int) -> Dictionary:
 	if run == null or run.sim == null: return {}
@@ -143,30 +171,38 @@ static func _sim_by_uid(run: RefCounted, uid: int) -> Dictionary:
 	return {}
 
 # ── 顶部 44px HUD ─────────────────────────────────────────────────────────────
-static func draw_top_hud(c: CanvasItem, run: RefCounted, hovered_relic: int) -> void:
+static func draw_top_hud(c: CanvasItem, run: RefCounted, _unused: int = -1) -> void:
 	c.draw_rect(Rect2(0.0, 0.0, 1920.0, TOP_HUD_H), CARD)
 	c.draw_rect(Rect2(0.0, TOP_HUD_H - 1.0, 1920.0, 1.0), EDGE)
 	var node: Dictionary = run.current_node() if run != null else {}
-	var idx: int = clampi(int(run.node_idx), 0, D.CAMPAIGN.size() - 1) if run != null else 0
 	txt(c, Vector2(16.0, 29.0), "第 %d 幕 · %s" % [int(node.get("act", 1)), str(node.get("label", ""))], 17, TEXT, 700)
-	var dx: float = 196.0
-	for i in D.CAMPAIGN.size():
-		if i == idx: rr(c, Rect2(dx - 3.0, 15.0, 12.0, 14.0), Color(GOLD, 0.18), 6.0)
-		rr(c, Rect2(dx, 18.0, 6.0, 8.0), GOLD if i == idx else (GREEN if i < idx else LOCK_EDGE), 3.0)
-		dx += 15.0
+	# 当前幕 9 格进度：仅展示本幕 step 1..9（3/6/9 为怪/精/王，其余为奇遇短胶囊）
+	var act: int = int(node.get("act", 1))
+	var step: int = int(node.get("step", 1))
+	var cell_w: float = (560.0 - 194.0) / 9.0
+	for s in range(1, 10):
+		var ck: String = str(D.CAMPAIGN[(act - 1) * 9 + s - 1].get("type", ""))
+		var key: String = ("怪" if s == 3 else ("精" if s == 6 else ("王" if s == 9 else ""))) if ck == "battle" else ""
+		var box: Rect2 = Rect2(194.0 + float(s - 1) * cell_w + 4.0, 15.0 if key != "" else 21.0, cell_w - 8.0, 14.0 if key != "" else 8.0)
+		if s < step:
+			rr(c, box, GREEN, 4.0 if key != "" else 4.0)
+		elif s > step:
+			rr(c, box, LOCK_EDGE, 4.0 if key != "" else 4.0)
+		else:
+			var gp: float = _pulse(0.006)
+			rr(c, box.grow(1.5 + gp * 1.5), Color(GOLD, 0.10 + 0.12 * gp), 6.0, Color(GOLD, 0.35 + 0.65 * gp), 2.0)
+			rr(c, box, GOLD, 4.0)
+		if key != "":
+			mid(c, box, key, 12, CARD if s <= step else MUTED, 800)
+	# 复活币（红心 ×3，位于 x=576，避开右侧按钮区）
 	var coins: int = int(run.revive_coins) if run != null else 0
-	for i in maxi(D.REVIVE_COINS, coins):
-		txt(c, Vector2(358.0 + float(i) * 24.0, 29.0), "♥", 17, RED if i < coins else LOCK_EDGE, 700)
-	var relics: Array = run.relics if run != null else []
-	if relics.is_empty():
-		txt(c, Vector2(576.0, 28.0), "圣物槽：探索秘宝圣坛获得", 14, MUTED, 500)
-	for i in relics.size():
-		var r: Rect2 = relic_rect(i)
-		if r.end.x > 1412.0: break
-		var hot: bool = i == hovered_relic
-		var def: Dictionary = D.RELICS.get(str(relics[i]), {})
-		rr(c, r, GOLD_SOFT if hot else Color(GOLD, 0.06), 7.0, GOLD if hot else Color(GOLD, 0.45), 2.0 if hot else 1.0)
-		mid(c, r, str(def.get("name", "")), 14, GOLD_INK, 700)
+	for i in D.REVIVE_COINS:
+		txt(c, Vector2(576.0 + float(i) * 22.0, 30.0), "♥", 17, RED if i < coins else LOCK_EDGE, 700)
+	# 极简提示胶囊：右侧 x=670..1180 保持清爽留白
+	if run != null:
+		var cols: Array = run.unlocked_cols()
+		if not cols.is_empty():
+			pill(c, Vector2(676.0, 10.0), "开放列 C%d–C%d" % [int(cols[0]) + 1, int(cols[-1]) + 1], CYAN, 13)
 
 # ── 工作区背景 ────────────────────────────────────────────────────────────────
 static func draw_workspace_bg(c: CanvasItem) -> void:
@@ -175,6 +211,7 @@ static func draw_workspace_bg(c: CanvasItem) -> void:
 
 # ── 首领 1×8 技能盘（与矩阵 C1–C8 严格纵向对齐）────────────────────────────────
 static func _target_label(t: String) -> String:
+	if t == "SELF": return "自身"
 	if t == "ROW_0_AND_1": return "前排"
 	if BOSS_TARGETS.has(t): return str(BOSS_TARGETS[t])
 	if t.begins_with("COLUMN_"):
@@ -207,110 +244,194 @@ static func _diamond(c: CanvasItem, center: Vector2, r: float, fill: Color, edge
 	c.draw_colored_polygon(pts, fill)
 	c.draw_polyline(PackedVector2Array([pts[0], pts[1], pts[2], pts[3], pts[0]]), edge, bw, true)
 
-static func _draw_boss_skill(c: CanvasItem, i: int, sk: Dictionary, hovered: bool) -> void:
+## 首领技能中央矢量图标：大招星冠 / 冻结冰晶 / 灼烧烈焰 / 剧毒毒滴 / 挥砍交叉刃。
+static func _boss_skill_icon(c: CanvasItem, center: Vector2, sk: Dictionary, ult: bool, cast_mode: bool) -> void:
+	var ic: Color = RED if cast_mode else (BURN if int(sk.get("burn", 0)) > 0 else (POISON if int(sk.get("poison", 0)) > 0 else (ICE if float(sk.get("freeze", 0.0)) > 0.0 else (GOLD if ult else RED))))
+	rr(c, Rect2(center.x - 18.0, center.y - 18.0, 36.0, 36.0), Color(ic, 0.12), 10.0, Color(ic, 0.5), 1.5)
+	var p: Vector2 = center
+	if ult:
+		for dx in [-12.0, -6.0, 0.0, 6.0, 12.0]:
+			var hk: float = 7.0 - absf(dx) * 0.3
+			c.draw_colored_polygon(PackedVector2Array([p + Vector2(dx - 3.0, 4.0), p + Vector2(dx, -hk), p + Vector2(dx + 3.0, 4.0), p + Vector2(dx, 4.0)]), ic)
+		rr(c, Rect2(p.x - 13.0, p.y + 3.0, 26.0, 6.0), ic, 2.0)
+	elif float(sk.get("freeze", 0.0)) > 0.0:
+		for k in 3:
+			var a: float = float(k) * PI / 3.0
+			var dv: Vector2 = Vector2(cos(a), sin(a)) * 11.0
+			c.draw_line(p - dv, p + dv, ic, 2.6, true)
+			c.draw_line(p - dv, p - dv * 0.55 + Vector2(-sin(a), cos(a)) * 4.0, ic, 2.0, true)
+			c.draw_line(p - dv, p - dv * 0.55 - Vector2(-sin(a), cos(a)) * 4.0, ic, 2.0, true)
+		_diamond(c, p, 4.0, CARD, ic, 1.8)
+	elif int(sk.get("burn", 0)) > 0:
+		c.draw_colored_polygon(PackedVector2Array([p + Vector2(0, -13), p + Vector2(8, -2), p + Vector2(5, 8), p + Vector2(0, 11), p + Vector2(-5, 8), p + Vector2(-8, -2), p + Vector2(-2, -6)]), ic)
+		c.draw_colored_polygon(PackedVector2Array([p + Vector2(0, 0), p + Vector2(4, 5), p + Vector2(0, 9), p + Vector2(-4, 5)]), CARD)
+	elif int(sk.get("poison", 0)) > 0:
+		c.draw_colored_polygon(PackedVector2Array([p + Vector2(0, -13), p + Vector2(9, 2), p + Vector2(6, 9), p + Vector2(0, 12), p + Vector2(-6, 9), p + Vector2(-9, 2)]), ic)
+		c.draw_circle(p + Vector2(-3, 4), 2.2, CARD)
+	else:
+		c.draw_line(p + Vector2(-10, 10), p + Vector2(10, -10), ic, 4.0, true)
+		c.draw_line(p + Vector2(-10, -8), p + Vector2(10, 8), ic, 4.0, true)
+		c.draw_line(p + Vector2(-9, 9), p + Vector2(9, 9), ic.darkened(0.2), 3.0, true)
+
+## 首领技能卡：与玩家大巴扎道具卡同语言（粗框 + 顶部实底胶囊 + 中央矢量图标 + 粗体名 + 目标胶囊 + 从下往上冷却遮罩），适配 95px 紧凑行高。
+static func _draw_boss_skill(c: CanvasItem, i: int, sk: Dictionary, hovered: bool, boss: Dictionary, in_combat: bool, sub_dt: float) -> void:
 	var col: int = clampi(int(sk.get("col", i)), 0, D.MAX_SLOTS - 1)
+	var row: int = clampi(int(sk.get("row", 0)), 0, 1)
 	var size: int = clampi(int(sk.get("size", 1)), 1, D.MAX_SLOTS - col)
-	var r: Rect2 = boss_cell_rect(col, size)
+	var r: Rect2 = boss_cell_rect(col, size, row)
 	var x: float = r.position.x
 	var y: float = r.position.y
 	var w: float = r.size.x
 	var ult: bool = bool(sk.get("is_ultimate", false))
 	var cast_mode: bool = bool(sk.get("casting", false)) or float(sk.get("cast_rem", 0.0)) > 0.0
 	var thaw: bool = float(sk.get("thaw_immunity_t", 0.0)) > 0.0
-	var edge: Color = CYAN if hovered else (RED if cast_mode else (GOLD if ult else BOSS_BORDER))
+	var frozen: bool = float(sk.get("freeze_t", 0.0)) > 0.0
+	var exposed: bool = float(boss.get("exposed_t", 0.0)) > 0.0
+	var response: bool = str(sk.get("trigger_mode", "")) == "RESPONSE"
+	var res_ready: bool = response and in_combat and float(sk.get("current_cd", 0.0)) <= 0.02
+	# 底色保持明亮浅底；从下往上黄色/玫红半透明遮罩位于底色之上、外框与文字之下
 	var fill: Color = Color("#FFE8EC") if cast_mode else (GOLD_SOFT if ult else BOSS_BG)
-	rr(c, r, fill, 10.0, edge, 3.0 if (hovered or cast_mode) else 2.0)
+	rr(c, r, fill, 9.0)
+	if in_combat:
+		if cast_mode:
+			var vis_rem: float = maxf(0.0, float(sk.get("cast_rem", 0.0)) - sub_dt)
+			_draw_cd_veil(c, r, 1.0 - vis_rem / maxf(0.01, float(sk.get("cast_time", 1.0))), Color(0.92, 0.15, 0.30, 0.24), Color("#BE123C", 0.88), 4.0)
+		elif not frozen and not exposed and not res_ready:
+			var total_cd: float = maxf(0.01, float(sk.get("cooldown", sk.get("internal_cd", 1.0))))
+			var mult: float = 1.0 if ult else (1.0 + 0.2 * float(boss.get("enrage_stacks", 0))) * (0.5 if float(sk.get("slow_t", 0.0)) > 0.0 else 1.0)
+			var vcd: float = clampf(float(sk.get("current_cd", 0.0)) + sub_dt * mult, 0.0, total_cd)
+			_draw_cd_veil(c, r, vcd / total_cd, Color(1.0, 0.80, 0.12, 0.28), Color("#F59E0B", 0.88), 4.0)
+	var edge: Color = CYAN if hovered else (RED if cast_mode else (GOLD if ult else (GOLD if response else RED)))
+	rr(c, r, Color.TRANSPARENT, 9.0, edge, 2.5)
 	if cast_mode:
 		var pk: float = _pulse(0.008)
-		rr(c, r.grow(3.0), Color(RED, 0.05 + 0.08 * pk), 12.0, Color(RED, 0.45 + 0.55 * pk), 3.0)
+		rr(c, r.grow(2.5), Color(RED, 0.05 + 0.08 * pk), 11.0, Color(RED, 0.45 + 0.55 * pk), 2.5)
+	if res_ready:
+		var rp: float = _pulse(0.010)
+		rr(c, r, Color(GOLD, 0.08 + 0.10 * rp), 9.0, Color(GOLD, 0.55 + 0.45 * rp), 3.5)
+	if frozen:
+		rr(c, r.grow(-1.5), Color(ICE, 0.16), 9.0, Color(ICE, 0.9), 2.0)
+		rr(c, Rect2(x + 4.0, y + 4.0, 18.0, 18.0), CARD, 5.0, ICE, 1.0)
+		mid(c, Rect2(x + 4.0, y + 4.0, 18.0, 18.0), "冻", 11, ICE, 800)
 	if thaw:
-		rr(c, r.grow(-2.5), Color.TRANSPARENT, 9.0, Color(ICE, 0.6), 2.5)
-		rr(c, Rect2(x + w - 76.0, y + 28.0, 70.0, 22.0), CARD, 6.0, ICE, 1.0)
-		mid(c, Rect2(x + w - 76.0, y + 28.0, 70.0, 22.0), "解冻免疫", 13, ICE, 700)
-	# 顶部 26px 色带：占格标 + 类型标（左） / 冷却或吟唱倒计时（右）
-	var hc: Color = GOLD if ult else RED
-	rr(c, Rect2(x + 2.0, y + 2.0, w - 4.0, 26.0), Color(hc, 0.09), 8.0)
-	var tx: float = x + 8.0
-	tx += _tag(c, Vector2(tx, y + 6.0), "%d格" % size, hc, 13) + 4.0
-	_tag(c, Vector2(tx, y + 6.0), "大招" if ult else "技能", hc, 13)
-	var sk_cd: float = maxf(0.1, float(sk.get("cooldown", 1.0)))
-	var cur_cd: float = float(sk.get("current_cd", 0.0))
-	var cd_txt: String = ("吟唱 %.1f秒" % maxf(0.0, float(sk.get("cast_rem", 0.0)))) if cast_mode else ("冷却 %.1f秒" % (sk_cd if cur_cd <= 0.001 else maxf(0.0, sk_cd - cur_cd)))
-	txt(c, Vector2(x + w - _tw(cd_txt, 14) - 8.0, y + 22.0), cd_txt, 14, RED if cast_mode else CYAN, 700)
-	# 中部：技能名 + 目标胶囊 + 1 行效果（成长数值金色 ↑ 标注）
-	mid(c, Rect2(x + 4.0, y + 30.0, w - 8.0, 24.0), str(sk.get("name", "")), 17 if w < 260.0 else 18, TEXT, 800)
-	var tl: String = _target_label(str(sk.get("target", "HATE_TARGET")))
-	var pw: float = _pw(tl, 13)
-	pill(c, Vector2(x + (w - pw) * 0.5, y + 56.0), tl, GOLD if ult else CYAN, 13)
+		rr(c, r.grow(-2.0), Color.TRANSPARENT, 8.0, Color(ICE, 0.6), 2.0)
+		rr(c, Rect2(x + w - 40.0, y + 4.0, 36.0, 16.0), CARD, 8.0, ICE, 1.0)
+		mid(c, Rect2(x + w - 40.0, y + 4.0, 36.0, 16.0), "免疫", 11, ICE, 700)
+	# 顶部彩色数值胶囊（y+4，高 20px；E.boss_skill_badges：dmg/burn/poison/vuln/freeze/charge/haste/shield，buffed 加金环与 ↑）
+	var badges: Array[Dictionary] = E.boss_skill_badges(sk)
+	var gap: float = 2.0
+	var bw_list: Array[float] = []
+	var total: float = 0.0
+	for b in badges:
+		var vtxt: String = str(b.get("val", ""))
+		if str(b.get("kind", "")) == "freeze": vtxt = "%.1f秒" % float(vtxt)
+		var bw: float = _tw(("↑" if bool(b.get("buffed", false)) else "") + vtxt, 12) + 12.0
+		bw_list.append(bw)
+		total += bw + gap
+	total -= gap
+	var bh: float = 20.0
+	var bx: float = x + maxf(4.0, (w - total) * 0.5)
+	for k in badges.size():
+		var b: Dictionary = badges[k]
+		var bc: Color = BADGE_COLORS.get(str(b.get("kind", "")), CYAN)
+		var buffed: bool = bool(b.get("buffed", false))
+		var br: Rect2 = Rect2(bx, y + 4.0, bw_list[k], bh)
+		rr(c, br, bc, bh * 0.5)
+		if buffed: rr(c, br.grow(-1.5), Color.TRANSPARENT, bh * 0.5, BUFF_RING, 1.5)
+		var vtxt2: String = str(b.get("val", ""))
+		if str(b.get("kind", "")) == "freeze": vtxt2 = "%.1f秒" % float(vtxt2)
+		mid(c, br, ("↑" if buffed else "") + vtxt2, 12, CARD, 800)
+		bx += bw_list[k] + gap
+	# 若含 "UP" 方向箭头，在卡片左/上侧清晰绘制 ↑ 蓝色/金色箭头标
+	if (sk.get("directions", []) as Array).has("UP"):
+		var ar: Rect2 = Rect2(x + 3.0, y + 28.0, 18.0, 18.0)
+		rr(c, ar, Color(CYAN, 0.16), 6.0, Color(CYAN, 0.85), 1.5)
+		mid(c, ar, "↑", 14, CYAN, 800)
+	# 中部（y+26..70）：小图标 + 14px 粗体技能名；底部（y+73..91）：破招盾菱形或目标胶囊（零重叠）
+	var iy: float = y + 38.0
+	_boss_skill_icon(c, Vector2(x + w * 0.5, iy), sk, ult, cast_mode)
+	mid(c, Rect2(x + 4.0, y + 51.0, w - 8.0, 20.0), str(sk.get("name", "")), 14, TEXT, 800)
 	if cast_mode:
-		# 吟唱期：大号红色菱形破招盾 + 吟唱进度条
-		var mx: int = maxi(1, int(sk.get("max_pips", sk.get("shield_break", 1))))
-		var left: int = clampi(int(sk.get("break_pips", mx)), 0, mx)
-		var pr: float = 1.0 - float(sk.get("cast_rem", 0.0)) / maxf(0.01, float(sk.get("cast_time", 1.0)))
-		var cy: float = y + 92.0
-		var step: float = 30.0 if mx >= 3 else 34.0
-		var cfx: String = _skill_fx(sk)
-		if cfx != "":
-			var cg: bool = float(sk.get("live_dmg", 0.0)) > 0.0 or int(sk.get("live_stacks", 0)) > 0
-			txt(c, Vector2(x + 8.0, y + 70.0), cfx, 13, GOLD if cg else MUTED, 700 if cg else 600, HORIZONTAL_ALIGNMENT_LEFT, w - 16.0)
-		for k in mx:
-			var cx: float = x + w * 0.5 + (float(k) - float(mx - 1) * 0.5) * step
-			_diamond(c, Vector2(cx, cy), 13.0, RED if k < left else Color("#E8EEF6"), RED if k < left else LOCK_EDGE, 2.0)
-		bar(c, Rect2(x + 10.0, y + 110.0, w - 20.0, 6.0), pr, RED)
-		mid(c, Rect2(x + 4.0, y + 114.0, w - 8.0, 14.0), "破招 %d/%d" % [left, mx], 12, RED, 700)
+		var mx2: int = maxi(1, int(sk.get("max_pips", sk.get("shield_break", 1))))
+		var left: int = clampi(int(sk.get("break_pips", mx2)), 0, mx2)
+		var cy: float = y + 81.0
+		var step: float = 22.0 if mx2 >= 3 else 26.0
+		for k in mx2:
+			var cx: float = x + w * 0.5 + (float(k) - float(mx2 - 1) * 0.5) * step
+			_diamond(c, Vector2(cx, cy), 9.0, RED if k < left else Color("#E8EEF6"), RED if k < left else LOCK_EDGE, 1.8)
 	else:
-		# 常规期底部 6px 实时冷却条（从左往右填满即施放）
-		var total: float = maxf(0.01, float(sk.get("cooldown", 1.0)))
-		var k: float = clampf(float(sk.get("current_cd", 0.0)) / total, 0.0, 1.0)
-		bar(c, Rect2(x + 8.0, y + r.size.y - 12.0, w - 16.0, 6.0), k, GOLD if ult else RED)
-		var fx: String = _skill_fx(sk)
-		var grown: bool = float(sk.get("live_dmg", 0.0)) > 0.0 or int(sk.get("live_stacks", 0)) > 0
-		if fx != "":
-			txt(c, Vector2(x + 8.0, y + 100.0), fx, 14, GOLD if grown else MUTED, 700 if grown else 600, HORIZONTAL_ALIGNMENT_LEFT, w - 16.0)
-		if grown:
-			# 战中成长：金色 ↑ 醒目标注（右下角胶囊，浮于效果行之上、冷却条之上）
-			var gp: Rect2 = Rect2(x + w - 34.0, y + 82.0, 26.0, 22.0)
-			rr(c, gp, Color(BUFF_RING, 0.16), 11.0, BUFF_RING, 1.5)
-			mid(c, gp, "↑", 16, GOLD, 800)
-		if float(sk.get("freeze_t", 0.0)) > 0.0:
-			rr(c, Rect2(x + 8.0, y + r.size.y - 14.0, w - 16.0, 10.0), Color(ICE, 0.30), 4.0)
-			rr(c, Rect2(x + 8.0, y + r.size.y - 36.0, 18.0, 18.0), CARD, 6.0, ICE, 1.0)
-			mid(c, Rect2(x + 8.0, y + r.size.y - 36.0, 18.0, 18.0), "冻", 11, ICE, 700)
-		if float(sk.get("slow_t", 0.0)) > 0.0:
-			rr(c, Rect2(x + 8.0, y + r.size.y - 14.0, w - 16.0, 10.0), Color(VIOLET, 0.35), 4.0)
+		var tl: String = _target_label(str(sk.get("target", "HATE_TARGET")))
+		var pw: float = _pw(tl, 11)
+		pill(c, Vector2(x + (w - pw) * 0.5, y + 73.0), tl, GOLD if (ult or res_ready) else CYAN, 11)
 
-static func draw_boss_board(c: CanvasItem, run: RefCounted, hovered_skill: int) -> void:
+static func draw_boss_board(c: CanvasItem, run: RefCounted, hovered_skill: int, sub_dt: float = 0.0, hovered_talent: int = -1) -> void:
 	var sim: RefCounted = run.sim if run != null else null
 	var boss: Dictionary = sim.boss if sim != null else {}
-	# 左侧 200×128 首领行头
+	var in_combat: bool = sim != null and bool(sim.get("in_combat"))
+	# 左侧 286×196 首领行头
 	var hr: Rect2 = boss_header_rect()
 	rr(c, hr, BOSS_BG, 12.0, BOSS_BORDER, 1.5)
 	rr(c, Rect2(hr.position.x, hr.position.y + 12.0, 5.0, hr.size.y - 24.0), RED, 2.5)
 	var hx: float = hr.position.x + 14.0
 	txt(c, Vector2(hx, hr.position.y + 22.0), "首领", 12, RED, 700)
-	txt(c, Vector2(hx, hr.position.y + 46.0), str(boss.get("name", "首领")), 17, TEXT, 800, HORIZONTAL_ALIGNMENT_LEFT, hr.size.x - 22.0)
-	var px: float = hx
-	px += _tag(c, Vector2(px, hr.position.y + 56.0), "首领 8 格技能盘", RED, 11) + 4.0
+	txt(c, Vector2(hx, hr.position.y + 44.0), str(boss.get("name", "首领")), 17, TEXT, 800, HORIZONTAL_ALIGNMENT_LEFT, hr.size.x - 22.0)
+	var ph_x: float = hx
+	var ph: int = int(boss.get("phase_idx", 1))
+	if ph >= 2:
+		ph_x += _tag(c, Vector2(ph_x, hr.position.y + 50.0), "二阶段 狂怒", RED, 11) + 4.0
+	else:
+		ph_x += _tag(c, Vector2(ph_x, hr.position.y + 50.0), "一阶段", Color("#64748B"), 11) + 4.0
+		if not (boss.get("phase2_def", {}) as Dictionary).is_empty():
+			_tag(c, Vector2(ph_x, hr.position.y + 50.0), "50％转阶段", GOLD, 11)
+	# 矩阵类型标
+	var rows_n: int = int(boss.get("rows", 1))
+	_tag(c, Vector2(hx, hr.position.y + 70.0), ("首领 2×8 协同矩阵" if rows_n >= 2 else "小怪 1×8 技能盘"), RED, 11)
+	# 首领天赋徽章行（y+96）：最多 3 枚 84×24 胶囊，悬停高亮青框；无天赋显示淡字
+	var talents: Array = boss.get("talents", [])
+	if talents.is_empty():
+		txt(c, Vector2(hx, hr.position.y + 112.0), "无首领天赋", 12, Color("#B08A93"), 600)
+	else:
+		for i in mini(talents.size(), 3):
+			var tr: Rect2 = boss_talent_rect(i)
+			var td: Dictionary = D.BOSS_TALENTS.get(str(talents[i]), {})
+			var hot: bool = i == hovered_talent
+			var tc: Color = RED if i == 0 else (GOLD if i == 1 else VIOLET)
+			rr(c, tr, Color(tc, 0.14 if hot else 0.10), 12.0, CYAN if hot else Color(tc, 0.55), 2.0 if hot else 1.0)
+			mid(c, tr, str(td.get("name", str(talents[i]))), 11, TEXT if hot else tc, 700)
+	# 底部状态胶囊（y+154）：暴露 / 狂暴 / 适应 / 常规运转
 	var exposed: bool = float(boss.get("exposed_t", 0.0)) > 0.0
 	var enrage: int = int(boss.get("enrage_stacks", 0))
+	var adapt: int = int(boss.get("adapt_stacks", 0))
+	var sx: float = hx
 	if exposed:
-		pill(c, Vector2(hx, hr.position.y + 88.0), "暴露 %.1f秒" % maxf(0.0, float(boss.get("exposed_t", 0.0))), GOLD, 12)
-	elif enrage > 0:
-		rr(c, Rect2(hx, hr.position.y + 88.0, _pw("狂暴×%d" % enrage, 12), 24.0), Color(RED, 0.10), 12.0, RED, 1.0)
-		txt(c, Vector2(hx + 8.0, hr.position.y + 105.0), "狂暴×%d" % enrage, 12, RED, 700)
-	else:
-		rr(c, Rect2(hx, hr.position.y + 88.0, _pw("常规运转", 12), 24.0), Color(GREEN, 0.10), 12.0, Color(GREEN, 0.6), 1.0)
-		txt(c, Vector2(hx + 8.0, hr.position.y + 105.0), "常规运转", 12, GREEN, 700)
-	# 中央 1×8 首领槽底（与玩家 C1–C8 列严格同宽）
+		sx += _tag(c, Vector2(sx, hr.position.y + 154.0), "暴露 %.1f秒" % maxf(0.0, float(boss.get("exposed_t", 0.0))), GOLD, 12) + 4.0
+	if enrage > 0:
+		sx += _tag(c, Vector2(sx, hr.position.y + 154.0), "狂暴×%d" % enrage, RED, 12) + 4.0
+	if adapt > 0:
+		sx += _tag(c, Vector2(sx, hr.position.y + 154.0), "适应+%d0％" % adapt, VIOLET, 12) + 4.0
+	if sx == hx:
+		_tag(c, Vector2(sx, hr.position.y + 154.0), "常规运转", GREEN, 12)
+	# 中央 2×8 槽底（与玩家 C1–C8 列严格同宽）
 	for col in D.MAX_SLOTS:
-		var sr: Rect2 = boss_cell_rect(col, 1)
+		var sr: Rect2 = boss_cell_rect(col, 1, 0)
 		rr(c, sr, Color("#FFEAEE"), 9.0, BOSS_BORDER, 1.0)
-		txt(c, Vector2(sr.position.x + 7.0, sr.position.y + 40.0), "B%d" % (col + 1), 13, Color("#E3A7B4"), 700)
-	# 首领 1/2/3 格技能卡
+		txt(c, Vector2(sr.position.x + 7.0, sr.position.y + 40.0), "A%d" % (col + 1), 13, Color("#E3A7B4"), 700)
+	var row1: Rect2 = Rect2(GRID_X, BOSS_Y + BOSS_ROW_H + BOSS_ROW_GAP, (CELL_W + COL_GAP) * D.MAX_SLOTS - COL_GAP, BOSS_ROW_H)
+	if rows_n >= 2:
+		for col in D.MAX_SLOTS:
+			var sb: Rect2 = boss_cell_rect(col, 1, 1)
+			rr(c, sb, Color("#FFEAEE"), 9.0, BOSS_BORDER, 1.0)
+			txt(c, Vector2(sb.position.x + 7.0, sb.position.y + 40.0), "B%d" % (col + 1), 13, Color("#E3A7B4"), 700)
+	else:
+		rr(c, row1, Color("#FBF0F3"), 9.0, Color("#F3D5DC"), 1.0)
+		mid(c, row1, "小怪无二行机制", 14, Color("#D2A0AC"), 600)
+	# 首领 1/2/3 格技能卡（按行 0 / 行 1 分层绘制）
 	var skills: Array = boss.get("skills", [])
-	for i in skills.size():
-		if not (skills[i] is Dictionary): continue
-		_draw_boss_skill(c, i, skills[i], i == hovered_skill)
+	for r_idx in 2:
+		for i in skills.size():
+			if not (skills[i] is Dictionary): continue
+			if int(skills[i].get("row", 0)) != r_idx: continue
+			_draw_boss_skill(c, i, skills[i], i == hovered_skill, boss, in_combat, sub_dt)
 
 # ── 左侧 4 行英雄行头 ─────────────────────────────────────────────────────────
 static func _hero_of(run: RefCounted, sim: RefCounted, r: int) -> Dictionary:
@@ -322,13 +443,12 @@ static func _hero_of(run: RefCounted, sim: RefCounted, r: int) -> Dictionary:
 	return {}
 
 ## net 可传 rm_net.gd 实例（读 seats[row] 的 name / is_ai）或 Array[Dictionary] 座位表；null 则不绘制身份胶囊。
-static func draw_hero_headers(c: CanvasItem, run: RefCounted, swap_src: int, net = null) -> void:
+static func draw_hero_headers(c: CanvasItem, run: RefCounted, swap_src: int, net = null, hover_skill: Vector2i = Vector2i(-1, -1)) -> void:
 	if run == null: return
 	var sim: RefCounted = run.sim
 	var seats = net.seats if net != null and not (net is Array) else net
 	var hate_row: int = int(sim.get_hate_target().get("row", -1)) if sim != null else -1
-	var phase: String = str(run.phase)
-	var prep: bool = phase.begins_with("prep")
+	var prep: bool = str(run.phase).begins_with("prep")
 	for r in D.ROWS:
 		var rc: Rect2 = hero_rect(r)
 		var x: float = rc.position.x
@@ -339,33 +459,26 @@ static func draw_hero_headers(c: CanvasItem, run: RefCounted, swap_src: int, net
 		var downed: bool = bool(hero.get("downed", false))
 		rr(c, rc, CARD, 12.0, CYAN if sel else EDGE, 2.5 if sel else 1.0)
 		rr(c, Rect2(x, y + 12.0, 5.0, rc.size.y - 24.0), theme, 2.5)
-		rr(c, Rect2(x + 12.0, y + 8.0, 48.0, 22.0), Color(MUTED, 0.10), 6.0)
-		mid(c, Rect2(x + 12.0, y + 8.0, 48.0, 22.0), "%d号位" % (r + 1), 13, MUTED, 700)
-		txt(c, Vector2(x + 66.0, y + 26.0), str(hero.get("name", "")), 18, TEXT, 800, HORIZONTAL_ALIGNMENT_LEFT, rc.size.x - 70.0)
-		var gold: int = int(run.roster[r].get("gold", 0)) if r < run.roster.size() else 0
-		var gt: String = "★%d" % gold
-		var gw: float = _tw(gt, 16) + 14.0
-		rr(c, Rect2(x + 12.0, rc.end.y - 32.0, gw, 26.0), GOLD_SOFT, 7.0, Color(GOLD, 0.5), 1.0)
-		mid(c, Rect2(x + 12.0, rc.end.y - 32.0, gw, 26.0), gt, 16, GOLD_INK, 800)
-		# 联机/AI 身份胶囊（金币旁）
+		# 顶行：1号位 + 英雄名（17px 粗体）+ 右对齐 玩家/AI托管 胶囊
+		rr(c, Rect2(x + 14.0, y + 8.0, 44.0, 22.0), Color(MUTED, 0.10), 6.0)
+		mid(c, Rect2(x + 14.0, y + 8.0, 44.0, 22.0), "%d号位" % (r + 1), 12, MUTED, 700)
+		txt(c, Vector2(x + 64.0, y + 25.0), str(hero.get("name", "")), 17, TEXT, 800, HORIZONTAL_ALIGNMENT_LEFT, rc.size.x - 70.0)
 		if seats != null and r < seats.size() and seats[r] is Dictionary:
 			var seat: Dictionary = seats[r]
 			var is_ai: bool = bool(seat.get("is_ai", false))
 			var pname: String = str(seat.get("name", "")).strip_edges()
 			var label: String = "AI托管" if is_ai else (pname if pname != "" else "玩家")
-			var scol: Color = VIOLET if is_ai else CYAN
-			var pw: float = _pw(label, 13)
-			pill(c, Vector2(x + rc.size.x - 8.0 - pw, y + 30.0), label, scol, 13)
-		# 职责 + 仇恨 / 嘲讽标记
+			var pw: float = _pw(label, 12)
+			pill(c, Vector2(x + rc.size.x - 10.0 - pw, y + 8.0), label, VIOLET if is_ai else CYAN, 12)
+		# 次行：职责 + 仇恨/嘲讽标（y+34）
 		var role_txt: String = str(ROLES.get(str(hero.get("role", "")), "职责"))
-		_tag(c, Vector2(x + 12.0, y + 32.0), role_txt, theme, 13)
-		var tx: float = x + 12.0 + _tw(role_txt, 13) + 10.0
+		var tx: float = x + 14.0 + _tag(c, Vector2(x + 14.0, y + 34.0), role_txt, theme, 12) + 4.0
 		if r == hate_row and not downed:
-			_tag(c, Vector2(tx, y + 32.0), "◎仇恨", RED, 13)
+			_tag(c, Vector2(tx, y + 34.0), "◎仇恨", RED, 12)
 		elif float(hero.get("taunt_t", 0.0)) > 0.0:
-			_tag(c, Vector2(tx, y + 32.0), "嘲讽", CYAN, 13)
-		# 生命条 + 护盾叠条
-		var br: Rect2 = Rect2(x + 14.0, y + 62.0, rc.size.x - 28.0, 18.0)
+			_tag(c, Vector2(tx, y + 34.0), "嘲讽", CYAN, 12)
+		# 生命与护盾条（y+56, w=260, h=19）
+		var br: Rect2 = Rect2(x + 14.0, y + 56.0, 260.0, 19.0)
 		var mx: float = maxf(1.0, float(hero.get("max_hp", 1.0)))
 		var hp: float = float(hero.get("hp", 0.0))
 		var hk: float = clampf(hp / mx, 0.0, 1.0)
@@ -373,10 +486,31 @@ static func draw_hero_headers(c: CanvasItem, run: RefCounted, swap_src: int, net
 		var sh: float = float(hero.get("shield", 0.0))
 		if sh > 0.0:
 			rr(c, Rect2(br.position.x + br.size.x * hk, br.position.y, br.size.x * minf(sh / mx, 1.0 - hk), br.size.y), ICE, 5.0)
-		txt(c, Vector2(br.position.x + 8.0, br.position.y + 15.0), "%d/%d" % [int(ceilf(hp)), int(mx)], 14, TEXT, 700)
+		txt(c, Vector2(br.position.x + 8.0, br.position.y + 15.0), "%d/%d" % [int(ceilf(hp)), int(mx)], 13, CARD, 800)
 		if sh > 0.0:
-			txt(c, Vector2(br.end.x - 70.0, br.position.y + 15.0), "护盾%d" % int(sh), 14, CARD, 800, HORIZONTAL_ALIGNMENT_RIGHT, 64.0)
-		# 战斗状态短标
+			txt(c, Vector2(br.end.x - 76.0, br.position.y + 15.0), "护盾%d" % int(sh), 13, CARD, 800, HORIZONTAL_ALIGNMENT_RIGHT, 70.0)
+		# 等级与经验条（y+80, h=16）：左侧 42px 紫色 Lv 标 + 右侧 212px 经验条
+		var ro: Dictionary = run.roster[r] if r < run.roster.size() else {}
+		var lv: int = int(ro.get("level", 1))
+		var xp_need: int = int(run.xp_to_next(lv))
+		var maxed: bool = lv > D.XP_NEEDED.size()
+		var lr: Rect2 = Rect2(x + 14.0, y + 80.0, 42.0, 16.0)
+		rr(c, lr, VIOLET, 5.0)
+		mid(c, lr, "Lv.%d" % lv, 12, CARD, 800)
+		var xr: Rect2 = Rect2(lr.end.x + 6.0, y + 80.0, 212.0, 16.0)
+		var xk: float = 1.0 if maxed else clampf(float(ro.get("xp", 0)) / float(maxi(1, xp_need)), 0.0, 1.0)
+		bar(c, xr, xk, Color("#A78BFA") if not maxed else VIOLET)
+		mid(c, xr, "满级" if maxed else "经验 %d/%d" % [int(ro.get("xp", 0)), xp_need], 12, CARD if maxed else TEXT, 800)
+		# 个人技能行（y+102）：6 个 41×22 徽章单行排满 261px，绝不折行挤占状态区
+		var skills: Array = ro.get("skills", [])
+		for i in mini(skills.size(), 6):
+			var sr: Rect2 = hero_skill_rect(r, i)
+			var hot: bool = hover_skill == Vector2i(r, i)
+			rr(c, sr, Color(VIOLET, 0.14 if hot else 0.10), 6.0, CYAN if hot else Color(VIOLET, 0.45), 2.0 if hot else 1.0)
+			mid(c, sr, _skill_abbr(str(skills[i])), 12, TEXT if hot else VIOLET, 800)
+		if skills.is_empty():
+			mid(c, Rect2(x + 14.0, y + 98.0, rc.size.x - 28.0, 24.0), "暂无天赋", 12, MUTED, 600)
+		# 专属底部行（y+130，与技能行彻底分离）
 		if not prep:
 			var tags: Array = []
 			if int(hero.get("vuln_stacks", 0)) > 0: tags.append(["易伤%d" % int(hero.get("vuln_stacks", 0)), RED])
@@ -385,13 +519,13 @@ static func draw_hero_headers(c: CanvasItem, run: RefCounted, swap_src: int, net
 			if int(hero.get("regen", 0)) > 0: tags.append(["再生%d" % int(hero.get("regen", 0)), GREEN])
 			var sx: float = x + 14.0
 			for t in tags:
-				sx += _tag(c, Vector2(sx, y + 86.0), str(t[0]), t[1] as Color) + 4.0
-		# 整备期换位按钮：选源行时暖金底白字高对比
-		if prep:
+				sx += _tag(c, Vector2(sx, y + 130.0), str(t[0]), t[1] as Color, 12) + 4.0
+		else:
 			var btn: Rect2 = swap_btn_rect(r)
 			var hot_swap: bool = swap_src == r
 			rr(c, btn, GOLD if hot_swap else GOLD_SOFT, 7.0, GOLD if hot_swap else EDGE, 2.0 if hot_swap else 1.0)
 			mid(c, btn, "选目标行" if hot_swap else "换位", 14, CARD if hot_swap else GOLD_INK, 800 if hot_swap else 700)
+			txt(c, Vector2(x + 14.0, y + 148.0), "当前研习" if sel else "点击切研习", 12, CYAN if sel else MUTED, 700 if sel else 500, HORIZONTAL_ALIGNMENT_LEFT, btn.position.x - x - 20.0)
 		if downed:
 			rr(c, rc, Color(1, 1, 1, 0.78), 12.0, CYAN if sel else RED, 2.5 if sel else 1.5)
 			mid(c, rc, "已阵亡", 22, RED, 800)
@@ -415,8 +549,9 @@ static func draw_matrix_grid(c: CanvasItem, run: RefCounted) -> void:
 		var hot: bool = danger.has(col)
 		rr(c, hd, Color(dcol, 0.12) if hot else LOCK_BG, 7.0, dcol if hot else EDGE, 1.5 if hot else 1.0)
 		var lock_txt: String = ("C%d" % (col + 1)) if open else ("第%d幕" % (2 if D.ACT_UNLOCKED_COLS[2].has(col) else 3))
-		mid(c, hd, lock_txt, 15, TEXT if open else MUTED, 800)
-		if hot:
+		if not hot:
+			mid(c, hd, lock_txt, 15, TEXT if open else MUTED, 800)
+		else:
 			var full: Rect2 = Rect2(cr.position.x, GRID_Y, cr.size.x, cell_rect(D.ROWS - 1, col).end.y - GRID_Y)
 			rr(c, full, Color(dcol, 0.07), 10.0)
 			_dash_box(c, full.grow(2.0), dcol, 2.5)
@@ -502,12 +637,30 @@ static func _draw_badges(c: CanvasItem, rect: Rect2, item: Dictionary, sim_item:
 		mid(c, br, ("↑" if buffed else "") + str(b.val), 15, Color(1, 1, 1, fade), 800)
 		bx += widths[i] + gap
 
-static func draw_item_card(c: CanvasItem, rect: Rect2, item: Dictionary, sim_item: Dictionary, opts: Dictionary = {}, sim = null) -> void:
+## 稀有度仅改变边框：高辨识度粗质感外框 + 内衬线/角钉；卡面底色始终为纯白 CARD。
+## 不描底色矩形，仅用可见边着色，保留首层 rr 绘制的纯白圆角底。
+static func _draw_rarity_frame(c: CanvasItem, rect: Rect2, tier: int, fade: float) -> void:
+	var line: Color
+	var inner: Color
+	var bw: int = 5
+	match clampi(tier, 0, D.Tier.DIAMOND):
+		0: line = Color("#B45309"); inner = Color("#92400E")
+		1: line = Color("#64748B"); inner = Color("#CBD5E1")
+		2: line = Color("#EAB308"); inner = Color("#FEF08A"); bw = 6
+		_: line = Color("#06B6D4"); inner = Color("#67E8F9"); bw = 6
+	rr(c, rect, Color.TRANSPARENT, 11.0, Color(line, fade), float(bw))
+	rr(c, rect.grow(-float(bw) - 1.5), Color.TRANSPARENT, 8.0, Color(inner, (0.55 + 0.45 * _pulse()) * fade if tier == D.Tier.DIAMOND else fade), 2.0 if tier == D.Tier.DIAMOND else 1.5)
+	if tier >= D.Tier.GOLD:
+		var off: float = 9.0
+		for p in [rect.position + Vector2(off, off), Vector2(rect.end.x - off, rect.position.y + off), rect.end - Vector2(off, off), Vector2(rect.position.x + off, rect.end.y - off)]:
+			_diamond(c, p, 4.5, Color(Color("#FDE047") if tier == D.Tier.GOLD else Color("#06B6D4"), fade), Color(Color("#92400E") if tier == D.Tier.GOLD else Color("#FFFFFF"), fade), 1.2)
+			if tier == D.Tier.DIAMOND: c.draw_circle(p, 1.5, Color(1, 1, 1, fade))
+
+static func draw_item_card(c: CanvasItem, rect: Rect2, item: Dictionary, sim_item: Dictionary, opts: Dictionary = {}, sim = null, sub_dt: float = 0.0) -> void:
 	var id: String = str(item.get("item_id", ""))
 	var def: Dictionary = D.ITEMS.get(id, {})
 	if def.is_empty(): return
 	var tier: int = clampi(int(item.get("tier", 0)), 0, D.Tier.DIAMOND)
-	var tcol: Color = D.TIER_COLORS[tier]
 	var cat: Color = D.CATEGORY_COLORS.get(str(def.get("category", "")), CYAN)
 	var x: float = rect.position.x
 	var y: float = rect.position.y
@@ -517,10 +670,20 @@ static func draw_item_card(c: CanvasItem, rect: Rect2, item: Dictionary, sim_ite
 	var dim: bool = bool(opts.get("dim", false))
 	var fade: float = (0.32 if dim else 1.0) * a
 	var is_core: bool = bool(def.get("is_core", false))
-	# 1) 稀有度外框 3px：金阶暖白底、钻阶晶青底 + 微脉冲内框
-	var fill: Color = Color("#FFFDF5") if tier == D.Tier.GOLD else (Color("#F0FDFF") if tier == D.Tier.DIAMOND else CARD)
-	rr(c, rect, Color(fill, a), 11.0, Color(tcol, fade), 3.0)
-	if tier == D.Tier.DIAMOND: rr(c, rect.grow(-4.0), Color.TRANSPARENT, 8.0, Color(tcol, 0.5 * _pulse() * fade), 1.5)
+	# 1) 纯白卡面（所有品阶底色一律 CARD）
+	rr(c, rect, Color(CARD, a), 11.0)
+	# 1.5) 从下往上黄色半透明冷却遮罩（位于纯白底之上、外框/图标/文字/价格胶囊之下）
+	var mode: String = str(def.get("trigger_mode", "CD"))
+	if sim != null and bool(sim.get("in_combat")) and mode != "PASSIVE" and not sim_item.is_empty():
+		var ratio: float = 0.0
+		if mode == "CD" and float(sim_item.get("freeze_t", 0.0)) <= 0.0:
+			var spd: float = (2.0 if float(sim_item.get("haste_t", 0.0)) > 0.0 else 1.0) * (0.5 if float(sim_item.get("slow_t", 0.0)) > 0.0 else 1.0)
+			var cd_total: float = maxf(0.01, D.effective_cd(id, tier, item.get("mods", {})))
+			ratio = clampf(float(sim_item.get("current_cd", 0.0)) + sub_dt * spd, 0.0, cd_total) / cd_total
+		elif mode == "CONDITION":
+			var lock: float = float(sim_item.get("trigger_lock", 0.0))
+			if lock > 0.0: ratio = 1.0 - maxf(0.0, lock - sub_dt) / maxf(0.01, float(def.get("internal_cd", 1.0)))
+		_draw_cd_veil(c, rect, ratio, Color(1.0, 0.80, 0.12, 0.28 * a), Color("#F59E0B", 0.88 * a))
 	# 3) 四边方向箭头（上 y+32 / 下 end.y-34 / 左右边中点）
 	for d in def.get("directions", []):
 		var dr: Rect2
@@ -532,29 +695,23 @@ static func draw_item_card(c: CanvasItem, rect: Rect2, item: Dictionary, sim_ite
 			_: continue
 		rr(c, dr, Color(cat, 0.16 * fade), 9.0, Color(cat, 0.8 * fade), 1.8)
 		mid(c, dr, str(ARROWS.get(str(d), "")), 16, Color(cat, fade), 800)
+	# 3.5) 稀有度粗边框（位于遮罩之上，不被遮罩染色）
+	_draw_rarity_frame(c, rect, tier, fade)
 	# 4) 中央清晰大图标
 	_badge(c, Vector2(x + w * 0.5, y + h * 0.48), def, cat, fade)
 	# 5) 大号清晰道具名称（y+h*0.64）
-	mid(c, Rect2(x + 4.0, y + h * 0.64 - 11.0, w - 8.0, 22.0), str(def.get("name", "")), 17 if w < 200.0 else 18, Color(TEXT, fade), 800)
+	mid(c, Rect2(x + 4.0, y + h * 0.62 - 11.0, w - 8.0, 22.0), str(def.get("name", "")), 17 if w < 200.0 else 18, Color(TEXT, fade), 800)
 	# 6) 右下角价格胶囊（购入价 / 售出价；核心显示极简锁标）
 	var price: int = -1
 	if opts.has("shop_price"): price = int(opts.get("shop_price", 0))
 	elif not is_core: price = maxi(1, int(round(float(def.get("cost", 0)) * [0.5, 0.75, 1.1, 1.6][tier]))) if int(def.get("cost", 0)) > 0 else -1
-	var pr_txt: String = "%d金" % price if price >= 0 else ("🔒" if is_core else "")
+	var pr_txt: String = "%d金" % price if price >= 0 else ("核心" if is_core else "")
 	if pr_txt != "":
 		var pw: float = _tw(pr_txt, 13) + 14.0
 		var pr: Rect2 = Rect2(rect.end.x - pw - 5.0, rect.end.y - 24.0, pw, 20.0)
 		rr(c, pr, Color("#FEF3C7", fade), 10.0, Color("#F59E0B", fade), 1.0)
 		mid(c, pr, pr_txt, 13, Color(GOLD_INK, fade), 800)
-	# 7) 战斗期底部 6px 冷却进度条（左→右）；商店可升阶时左下角暖金胶囊
-	var mode: String = str(def.get("trigger_mode", "CD"))
-	if mode != "PASSIVE" and not sim_item.is_empty():
-		var cdv: float = float(sim_item.get("current_cd", 0.0))
-		var cd_total: float = D.effective_cd(id, tier, item.get("mods", {}))
-		if mode == "CONDITION":
-			cdv = float(sim_item.get("trigger_lock", 0.0))
-			cd_total = maxf(1.0, float(def.get("internal_cd", 1.0)))
-		bar(c, Rect2(x + 6.0, y + h - 9.0, w - 12.0, 6.0), clampf(cdv / cd_total, 0.0, 1.0), cat)
+	# 7) 商店可升阶时左下角暖金胶囊
 	if bool(opts.get("upgrade_ribbon", false)):
 		var uw: float = _tw("▲ 升阶", 13) + 14.0
 		var ur: Rect2 = Rect2(x + 6.0, rect.end.y - 25.0, uw, 21.0)
@@ -563,11 +720,13 @@ static func draw_item_card(c: CanvasItem, rect: Rect2, item: Dictionary, sim_ite
 	# 战斗状态覆盖层（冻结 / 加速 / 减速）
 	if float(sim_item.get("freeze_t", 0.0)) > 0.0:
 		rr(c, rect.grow(-1.5), Color(ICE, 0.16 * fade), 10.0, Color(ICE, 0.9 * fade), 2.0)
-		rr(c, Rect2(x + 4.0, y + h * 0.5 - 11.0, 22.0, 22.0), CARD, 6.0, ICE, 1.0)
-		mid(c, Rect2(x + 4.0, y + h * 0.5 - 11.0, 22.0, 22.0), "冻", 12, ICE, 800)
+		rr(c, Rect2(x + 12.0, y + h * 0.5 - 11.0, 22.0, 22.0), CARD, 6.0, ICE, 1.0)
+		mid(c, Rect2(x + 12.0, y + h * 0.5 - 11.0, 22.0, 22.0), "冻", 12, ICE, 800)
 	if float(sim_item.get("haste_t", 0.0)) > 0.0: rr(c, rect.grow(-1.5), Color(GOLD, 0.06 * fade), 10.0, Color(GOLD, 0.9 * fade), 2.0)
-	var slow: float = float(sim_item.get("slow_t", 0.0))
-	if slow > 0.0: rr(c, Rect2(x + 6.0, y + h - 12.0, (w - 12.0) * clampf(slow, 0.0, 1.0), 8.0), Color(VIOLET, 0.35 * fade), 4.0)
+	if float(sim_item.get("slow_t", 0.0)) > 0.0:
+		var slr: Rect2 = Rect2(x + 12.0, rect.end.y - 34.0, 50.0, 20.0)
+		rr(c, slr, Color(VIOLET, 0.92 * fade), 10.0)
+		mid(c, slr, "减速", 12, Color(CARD, fade), 800)
 	# 交互高亮
 	if dim: rr(c, rect, Color(BG, 0.45), 11.0)
 	if bool(opts.get("highlight", false)): rr(c, rect.grow(3.0), Color.TRANSPARENT, 13.0, CYAN, 3.0)
@@ -587,8 +746,10 @@ static func draw_backpack_drawer(c: CanvasItem, run: RefCounted, drag_state: Dic
 		return
 	rr(c, Rect2(BAG_RECT.position + Vector2(-2.0, 3.0), BAG_RECT.size + Vector2(4.0, 4.0)), BAG_SHADOW, 16.0)
 	rr(c, BAG_RECT, CARD, 14.0, CYAN, 2.0)
-	var used: int = int(run.stash_used_slots()) if run.has_method("stash_used_slots") else 0
-	txt(c, Vector2(BAG_RECT.position.x + 12.0, BAG_RECT.position.y + 24.0), "备用背包（按 B 收起） · 已用 %d / %d 格 · 可放核心，支持推挤与合成" % [used, D.STASH_SLOTS], 16, TEXT, 700)
+	var sel_row: int = int(run.selected_row)
+	var used: int = int(run.stash_used_slots(sel_row)) if run.has_method("stash_used_slots") else 0
+	var stash_items: Array = run.stash_of(sel_row) if run.has_method("stash_of") else []
+	txt(c, Vector2(BAG_RECT.position.x + 12.0, BAG_RECT.position.y + 22.0), "%d号位 · %s 技能书（按 B 收起）· 已用 %d / %d 格 · 可拖至右侧遗忘" % [sel_row + 1, str(D.HEROES.get(str(run.roster[sel_row].get("hero_id", "")), {}).get("name", "")), used, D.STASH_SLOTS], 15, TEXT, 700)
 	rr(c, cr, Color(RED, 0.10), 7.0, Color(RED, 0.6), 1.0)
 	mid(c, cr, "×", 18, RED, 700)
 	var sim: RefCounted = run.sim
@@ -606,7 +767,7 @@ static func draw_backpack_drawer(c: CanvasItem, run: RefCounted, drag_state: Dic
 	for mv in drag_state.get("moves", []): moving[int(mv.get("uid", -1))] = int(mv.get("col", 0))
 	var cols: Dictionary = {}
 	var occ: Dictionary = {}
-	for it in run.stash_items:
+	for it in stash_items:
 		var uid: int = int(it.get("uid", -1))
 		var c0: int = int(it.get("col", 0))
 		var sz: int = int(it.get("size", 1))
@@ -662,6 +823,14 @@ static func draw_drag_overlay(c: CanvasItem, run: RefCounted, drag: Dictionary, 
 	var sz: int = maxi(1, int(drag.get("size", 1)))
 	var id: String = str(drag.get("item_id", ""))
 	var mouse: Vector2 = drag.get("mouse", preview.get("mouse", Vector2(480.0, 520.0)))
+	var src: String = str(drag.get("source", ""))
+	var verb: String = "放置"
+	if bool(preview.get("to_bag", false)): verb = "放置"
+	elif src == "event_cross" or (not src.is_empty() and src != "boss_drop" and src != "shop"): verb = "习得"
+	elif src == "boss_drop": verb = "分配"
+	elif src == "shop": verb = "研习"
+	if src == "shop" and bool(preview.get("merge", false)): verb = "【合成升阶】"
+	elif bool(preview.get("merge", false)): verb = "【合成升阶】"
 	if preview.has("row") and int(preview.get("row", -1)) >= 0:
 		var tr: Rect2 = cell_rect(int(preview.get("row", 0)), int(preview.get("col", 0)), sz)
 		if bool(preview.get("merge", false)):
@@ -673,7 +842,7 @@ static func draw_drag_overlay(c: CanvasItem, run: RefCounted, drag: Dictionary, 
 			var gc: Color = GOLD if bool(preview.get("gift", false)) else GREEN
 			rr(c, tr, Color(gc, 0.10), 11.0, gc, 3.0)
 			_dash_box(c, tr, gc, 2.0)
-			mid(c, tr, "互赠" if bool(preview.get("gift", false)) else "放置", 16, gc, 800)
+			mid(c, tr, ("互赠" if bool(preview.get("gift", false)) else verb), 16, gc, 800)
 		else:
 			rr(c, tr, Color(RED, 0.08), 11.0, RED, 2.0)
 			mid(c, tr, "不可放置", 14, RED, 700)
@@ -685,12 +854,19 @@ static func draw_drag_overlay(c: CanvasItem, run: RefCounted, drag: Dictionary, 
 			c.draw_line(a, b, Color(lc, 0.25), 10.0, true)
 			c.draw_line(a, b, lc, 3.0, true)
 			rr(c, Rect2(b.x - 5.0, b.y - 5.0, 10.0, 10.0), CARD, 5.0, lc, 1.5)
-	# 跟随鼠标的半透明浮卡
+	# 跟随鼠标的半透明浮卡 + 动词预览胶囊
 	if id != "" and D.ITEMS.has(id):
 		var fs: Vector2 = cell_rect(0, 0, sz).size
 		var it_copy: Dictionary = drag.get("item", {})
 		if it_copy.is_empty(): it_copy = {"item_id": id, "tier": int(drag.get("tier", 0)), "mods": drag.get("mods", {})}
-		draw_item_card(c, Rect2(mouse - fs * 0.5, fs), it_copy, drag.get("sim_item", {}), {"alpha": 0.86}, run.sim)
+		var card_r: Rect2 = Rect2(mouse - fs * 0.5, fs)
+		draw_item_card(c, card_r, it_copy, drag.get("sim_item", {}), {"alpha": 0.86}, run.sim)
+		if not src.is_empty():
+			var vw: float = _pw(verb, 13) + 10.0
+			var vr: Rect2 = Rect2(card_r.position.x + (card_r.size.x - vw) * 0.5, card_r.position.y - 26.0, vw, 22.0)
+			var vc: Color = GOLD if verb == "【合成升阶】" else (CYAN if verb == "习得" else (RED if verb == "分配" else GREEN))
+			rr(c, vr, vc, 11.0, CARD, 1.5)
+			mid(c, vr, verb, 13, CARD, 800)
 
 # ── 战斗光束与触发闪光 ────────────────────────────────────────────────────────
 static func draw_board_fx(c: CanvasItem, beams: Array, flashes: Array) -> void:
