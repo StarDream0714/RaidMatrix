@@ -1,0 +1,7 @@
+/.godot/
+/.codex/
+/.mcp/
+/.open-agent-bridge/
+/.agents/
+/build/
+*.log

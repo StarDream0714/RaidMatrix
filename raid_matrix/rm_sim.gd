@@ -1,0 +1,259 @@
+extends RefCounted
+## Raid Matrix（团队纵横矩阵）MVP v0.1 确定性战斗模拟引擎（纯逻辑，零 UI / 场景依赖）。
+## 状态契约见 rm_effects.gd 文件头：heroes / items / boss 字段由 E 读写；本类只负责时钟、网格、原子操作与确定性推进。
+const D := preload("res://raid_matrix/rm_data.gd")
+const E := preload("res://raid_matrix/rm_effects.gd")
+const BLUE := Color(0.4, 0.7, 1.0)
+const YELLOW := Color(1.0, 0.82, 0.28)
+var rng := RandomNumberGenerator.new()
+var time: float = 0.0; var in_combat: bool = false; var result: String = ""
+var heroes: Array[Dictionary] = []; var items: Array[Dictionary] = []; var boss: Dictionary = {}
+var combat_log: Array[Dictionary] = []; var fx_queue: Array[Dictionary] = []
+var next_uid: int = 1; var _taunt_counter: int = 0; var _beats: int = 0
+func setup(boss_idx: int, hero_specs: Array = [], item_specs: Array = [], seed_val: int = 1001) -> void:
+	rng.seed = seed_val; time = 0.0; in_combat = false; result = ""; next_uid = 1; _taunt_counter = 0; _beats = 0
+	heroes.clear(); items.clear(); combat_log.clear(); fx_queue.clear()
+	var bd: Dictionary = D.BOSSES[clampi(boss_idx, 0, D.BOSSES.size() - 1)]
+	var skills: Array[Dictionary] = []
+	for sd in bd.skills:
+		var s: Dictionary = sd.duplicate()
+		for k in ["current_cd", "cast_rem", "freeze_t", "thaw_immunity_t", "freeze_accum_ult", "slow_t", "flash_t"]: s[k] = 0.0
+		s["casting"] = false; s["break_pips"] = int(sd.get("shield_break", 0)); skills.append(s)
+	boss = {"id": str(bd.id), "name": str(bd.name), "hp": float(bd.hp), "max_hp": float(bd.hp), "shield": 0.0, "burn": 0, "exposed_t": 0.0, "enrage_stacks": 0, "danger_cols": bd.get("danger_cols", []), "skills": skills}
+	var hs: Array = hero_specs if not hero_specs.is_empty() else D.HERO_ORDER
+	for r in D.ROWS:
+		var spec: Dictionary = (hs[r] if hs[r] is Dictionary else {"id": str(hs[r])}) if r < hs.size() else {}
+		var hid: String = str(spec.get("id", spec.get("hero_id", D.HERO_ORDER[r])))
+		if not D.HEROES.has(hid): hid = D.HERO_ORDER[r]
+		var cref: String = str(spec.get("core_id", spec.get("core", spec.get("core_item_id", D.HEROES[hid].default_core_id))))
+		for k in D.CORES: if str(D.CORES[k].core_item_id) == cref: cref = str(k)
+		if not D.CORES.has(cref): cref = str(D.HEROES[hid].default_core_id)
+		var mx: float = float(spec.get("max_hp", spec.get("hp", D.CORES[cref].max_hp)))
+		heroes.append({"row": r, "hero_id": hid, "name": str(spec.get("name", D.HEROES[hid].name)), "hp": mx, "max_hp": mx, "shield": 0.0, "burn": 0, "poison": 0, "regen": 0, "vuln_stacks": 0, "vuln_t": 0.0, "taunt_t": 0.0, "taunt_seq": 0, "downed": false, "hit_flash": 0.0, "dmg_done": 0, "heal_done": 0, "tank_absorbed": 0, "link_triggers": 0, "core_id": cref, "role": str(D.CORES[cref].role), "theme_color": D.HEROES[hid].theme_color})
+		if item_specs.is_empty(): place_item(str(D.CORES[cref].core_item_id), r, 0)
+	for i in item_specs.size():
+		var isp: Dictionary = item_specs[i] if item_specs[i] is Dictionary else {"item_id": str(item_specs[i])}
+		var iid: String = str(isp.get("item_id", isp.get("id", isp.get("item", ""))))
+		if D.ITEMS.has(iid):
+			var ir: int = int(isp.get("row", i % D.ROWS))
+			place_item(iid, ir, int(isp.get("col", _free_col(ir, int(D.ITEMS[iid].size)))), str(isp.get("condition", "")))
+func can_place(row: int, col: int, size: int, ignore_uid: int = -1) -> bool:
+	if row < 0 or row >= D.ROWS or col < 0 or size <= 0 or col + size > D.MAX_SLOTS: return false
+	for it in items: if int(it.uid) != ignore_uid and int(it.row) == row and col < int(it.col) + int(it.size) and int(it.col) < col + size: return false
+	return true
+func _free_col(row: int, size: int) -> int:
+	for c in D.MAX_SLOTS - size + 1: if can_place(row, c, size): return c
+	return -1
+func place_item(item_id: String, row: int, col: int, condition: String = "") -> int:
+	if not D.ITEMS.has(item_id) or not can_place(row, col, int(D.ITEMS[item_id].size)): return -1
+	var def: Dictionary = D.ITEMS[item_id]
+	var it: Dictionary = {"uid": next_uid, "item_id": item_id, "row": row, "col": col, "size": int(def.size), "condition": condition if condition != "" else str(def.default_condition), "charge_bonus": 0, "hit_counter": 0, "arcane_stacks": 0, "freeze_t": 0.0, "used_once": false, "haste_t": 0.0, "trigger_lock": 0.0, "slow_t": 0.0, "flash_t": 0.0, "trigger_count": 0, "current_cd": float(def.internal_cd) if str(def.trigger_mode) == "CONDITION" else 0.0}
+	next_uid += 1; items.append(it)
+	return int(it.uid)
+func swap_rows(r1: int, r2: int) -> bool:
+	if in_combat or r1 == r2 or r1 < 0 or r2 < 0 or r1 >= D.ROWS or r2 >= D.ROWS: return false
+	var tmp: Dictionary = heroes[r1]; heroes[r1] = heroes[r2]; heroes[r2] = tmp; heroes[r1]["row"] = r1; heroes[r2]["row"] = r2
+	for it in items: it["row"] = r2 if int(it.row) == r1 else (r1 if int(it.row) == r2 else int(it.row))
+	return true
+func get_adjacent_items(item: Dictionary, dir: String) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if item.is_empty(): return out
+	var r: int = int(item.get("row", -1)); var c: int = int(item.get("col", 0)); var s: int = int(item.get("size", 1))
+	for it in items:
+		var ic: int = int(it.col); var ie: int = ic + int(it.size); var ir: int = int(it.row)
+		var hit: bool = (dir == "LEFT" and ir == r and ie == c) or (dir == "RIGHT" and ir == r and ic == c + s) or (dir == "UP" and ir == r - 1 and ic < c + s and c < ie) or (dir == "DOWN" and ir == r + 1 and ic < c + s and c < ie)
+		if int(it.uid) != int(item.get("uid", -2)) and hit: out.append(it)
+	return out
+func get_hate_target() -> Dictionary:
+	var best: Dictionary = {}
+	for h in heroes: if not bool(h.downed) and float(h.taunt_t) > 0.0 and (best.is_empty() or int(h.taunt_seq) > int(best.taunt_seq)): best = h
+	if not best.is_empty(): return best
+	for h in heroes: if not bool(h.downed): return h
+	return {}
+func emit_fx(ev: Dictionary) -> void: fx_queue.append(ev)
+func pop_fx() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []; out.assign(fx_queue); fx_queue.clear(); return out
+func log_event(actor: String, target: String, event_type: String, summary: String) -> void: combat_log.append({"time": time, "actor": actor, "target": target, "event_type": event_type, "summary": summary})
+func deal_boss_damage(hero: Dictionary, raw_dmg: float, item: Dictionary, label: String) -> int:
+	if raw_dmg <= 0.0 or float(boss.hp) <= 0.0: return 0
+	var mult: float = 1.0
+	if float(boss.exposed_t) > 0.0: mult *= 1.35
+	var dmg: int = int(floorf(raw_dmg * mult + 1e-9))
+	_hit_boss(float(dmg))
+	if not hero.is_empty(): hero["dmg_done"] = int(hero.get("dmg_done", 0)) + dmg
+	return dmg
+func _hit_boss(amount: float) -> void:
+	var a: float = minf(float(boss.shield), amount)
+	boss["shield"] = float(boss.shield) - a; boss["hp"] = maxf(0.0, float(boss.hp) - (amount - a))
+	if float(boss.hp) <= 0.0: result = "win"
+func deal_hero_damage(hero: Dictionary, raw_dmg: float, actor_name: String, skill_name: String, is_execute: bool = false) -> int:
+	if hero.is_empty() or bool(hero.get("downed", false)) or raw_dmg <= 0.0: return 0
+	var mult: float = (1.0 + 0.25 * float(hero.vuln_stacks)) * (1.0 + 0.2 * float(boss.enrage_stacks))
+	var dmg: int = int(floorf(raw_dmg * mult + 1e-9))
+	var absorbed: float = minf(float(hero.shield), float(dmg))
+	hero["shield"] = float(hero.shield) - absorbed; hero["tank_absorbed"] = int(hero.tank_absorbed) + int(absorbed)
+	hero["hp"] = maxf(0.0, float(hero.hp) - (float(dmg) - absorbed)); hero["hit_flash"] = 0.25; E.on_hero_attacked(self, hero)
+	if float(hero.hp) <= 0.0 and not bool(hero.downed):
+		hero["downed"] = true
+		log_event(actor_name, str(hero.name), "FATAL_HIT", "%s「%s」击杀 %s：%d 伤害（易伤 %d 层）%s" % [actor_name, skill_name, str(hero.name), dmg, int(hero.vuln_stacks), "（处决）" if is_execute else ""])
+		combat_log.back()["damage"] = dmg; combat_log.back()["vuln_stacks"] = int(hero.vuln_stacks); _check_wipe()
+	return dmg
+func _check_wipe() -> void:
+	if result != "": return
+	for h in heroes: if not bool(h.downed): return
+	result = "wipe"
+func add_hero_shield(hero: Dictionary, amount: float) -> void:
+	if hero.is_empty() or bool(hero.get("downed", false)) or amount <= 0.0: return
+	hero["shield"] = float(hero.get("shield", 0.0)) + amount
+func heal_hero(hero: Dictionary, amount: float, source_hero: Dictionary) -> void:
+	if hero.is_empty() or bool(hero.get("downed", false)) or amount <= 0.0: return
+	var eff: float = minf(amount, float(hero.get("max_hp", 0.0)) - float(hero.get("hp", 0.0)))
+	if eff <= 0.0: return
+	hero["hp"] = float(hero.get("hp", 0.0)) + eff; hero["burn"] = maxi(0, int(hero.get("burn", 0)) - 1); hero["poison"] = maxi(0, int(hero.get("poison", 0)) - 1)
+	if not source_hero.is_empty(): source_hero["heal_done"] = int(source_hero.get("heal_done", 0)) + int(roundf(eff))
+func dispel_hero(hero: Dictionary, n: int) -> void:
+	if hero.is_empty(): return
+	hero["burn"] = maxi(0, int(hero.get("burn", 0)) - maxi(0, n)); hero["poison"] = maxi(0, int(hero.get("poison", 0)) - maxi(0, n))
+	for it in items: if int(it.row) == int(hero.get("row", -1)) and float(it.freeze_t) > 0.0: it["freeze_t"] = 0.0; break
+func add_hero_vuln(hero: Dictionary, stacks: int) -> void:
+	if hero.is_empty(): return
+	hero["vuln_stacks"] = int(hero.get("vuln_stacks", 0)) + stacks; hero["vuln_t"] = D.VULN_DURATION
+func charge_item(target: Dictionary, sec: float, from_item: Dictionary) -> void:
+	if target.is_empty(): return
+	if float(target.get("freeze_t", 0.0)) > 0.0: emit_fx({"kind": "text", "row": int(target.get("row", 0)), "col": int(target.get("col", 0)), "text": "已冻结"}); return
+	target["current_cd"] = float(target.get("current_cd", 0.0)) + sec
+	if not from_item.is_empty() and str(target.get("item_id", "")) == "item_core_cleave_axe" and int(from_item.get("row", -1)) == int(target.get("row", 0)) - 1:
+		target["charge_bonus"] = int(target.get("charge_bonus", 0)) + 1
+		for a in get_adjacent_items(target, "DOWN"): haste_item(a, 1.5, target)
+	_link_fx(from_item, target, BLUE, sec)
+func _link_fx(from_item: Dictionary, target: Dictionary, color: Color, sec: float) -> void:
+	var fr: int = int(from_item.get("row", -1))
+	if fr >= 0 and fr < heroes.size(): heroes[fr]["link_triggers"] = int(heroes[fr].get("link_triggers", 0)) + 1
+	emit_fx({"kind": "beam", "from_row": fr, "from_col": int(from_item.get("col", 0)), "to_row": int(target.get("row", 0)), "to_col": int(target.get("col", 0)), "color": color, "sec": sec})
+func haste_item(target: Dictionary, sec: float, from_item: Dictionary) -> void:
+	if target.is_empty(): return
+	target["haste_t"] = maxf(float(target.get("haste_t", 0.0)), sec)
+	_link_fx(from_item, target, YELLOW, sec)
+func apply_boss_freeze(slot: Dictionary, sec: float) -> void:
+	if slot.is_empty() or sec <= 0.0: return
+	if bool(slot.get("is_ultimate", false)):
+		if not bool(slot.get("casting", false)): return
+		slot["freeze_accum_ult"] = float(slot.get("freeze_accum_ult", 0.0)) + sec
+		while float(slot.freeze_accum_ult) >= 1.5 - 1e-9 and bool(slot.casting): slot["freeze_accum_ult"] = float(slot.freeze_accum_ult) - 1.5; apply_boss_interrupt(1, "冻结")
+		return
+	if float(slot.get("thaw_immunity_t", 0.0)) > 0.0: return
+	slot["freeze_t"] = maxf(float(slot.get("freeze_t", 0.0)), sec)
+func apply_boss_interrupt(pips: int, actor_name: String) -> bool:
+	if pips <= 0: return false
+	for s in boss.skills:
+		if not bool(s.is_ultimate) or not bool(s.casting): continue
+		var left: int = maxi(0, int(s.break_pips) - pips); s["break_pips"] = left
+		emit_fx({"kind": "pip_break", "skill": str(s.id), "left": left, "pips": pips})
+		if left > 0: return false
+		s["casting"] = false; s["cast_rem"] = 0.0; s["current_cd"] = 0.0; s["freeze_accum_ult"] = 0.0; boss["exposed_t"] = D.EXPOSED_DURATION
+		emit_fx({"kind": "boss_exposed", "skill": str(s.id), "name": str(s.name), "sec": D.EXPOSED_DURATION})
+		log_event(actor_name, str(boss.name), "BOSS_BROKEN", "%s 打断 %s 的「%s」，Boss 破绽 %.1f 秒" % [actor_name, str(boss.name), str(s.name), D.EXPOSED_DURATION])
+		return true
+	return false
+func pick_boss_slot(prefer_ult_casting: bool, normal_only: bool) -> Dictionary:
+	var pool: Array[Dictionary] = []
+	for s in boss.skills:
+		if prefer_ult_casting and bool(s.is_ultimate) and bool(s.casting): return s
+		if not (normal_only and bool(s.is_ultimate)): pool.append(s)
+	return {} if pool.is_empty() else pool[rng.randi_range(0, pool.size() - 1)]
+func freeze_hero_col(col: int, sec: float) -> void:
+	for it in items: if int(it.col) <= col and col < int(it.col) + int(it.size): it["freeze_t"] = maxf(float(it.freeze_t), sec)
+func freeze_random_item_in_row(row: int, sec: float) -> void:
+	var pool: Array[Dictionary] = []
+	for it in items: if int(it.row) == row: pool.append(it)
+	if pool.is_empty(): return
+	var t: Dictionary = pool[rng.randi_range(0, pool.size() - 1)]; t["freeze_t"] = maxf(float(t.freeze_t), sec)
+func start_combat() -> void: in_combat = true
+func run_until_end(max_sec: float = 60.0) -> String:
+	start_combat()
+	for i in int(roundf(max_sec / D.FIXED_DT)):
+		if result != "": break
+		step()
+	return result
+func step(dt: float = D.FIXED_DT) -> void:
+	if result != "" or dt <= 0.0: return
+	time += dt
+	while _beats < int(floorf(time + 1e-9)):
+		_beats += 1; _heartbeat()
+		if result != "": return
+	boss["enrage_stacks"] = 0 if time + 1e-9 < D.ENRAGE_TIME else 1 + int(floorf((time - D.ENRAGE_TIME + 1e-9) / D.ENRAGE_STEP))
+	_decrement(dt)
+	_progress_items(dt)
+	if result != "": return
+	if float(boss.exposed_t) <= 0.0: _progress_boss(dt)
+func _heartbeat() -> void:
+	for h in heroes:
+		if bool(h.downed): continue
+		var b: int = int(h.burn)
+		if b > 0: _hp_absorb(h, float(int(floorf(b * 0.5)) if float(h.shield) > 0.0 else b)); h["burn"] = b - 1
+		if bool(h.downed): continue
+		var p: int = int(h.poison)
+		if p > 0: _raw_hp_loss(h, float(p))
+		if bool(h.downed): continue
+		var g: int = int(h.regen)
+		if g > 0: h["hp"] = minf(float(h.max_hp), float(h.hp) + g)
+	var bb: int = int(boss.burn)
+	if bb > 0 and result == "":
+		var bd: int = int(floorf(bb * 0.5)) if float(boss.shield) > 0.0 else bb
+		boss["burn"] = bb - 1; _hit_boss(float(bd))
+func _hp_absorb(hero: Dictionary, dmg: float) -> void:
+	var a: float = minf(float(hero.shield), dmg)
+	hero["shield"] = float(hero.shield) - a; hero["tank_absorbed"] = int(hero.tank_absorbed) + int(a)
+	_raw_hp_loss(hero, dmg - a)
+func _raw_hp_loss(hero: Dictionary, dmg: float) -> void:
+	hero["hp"] = maxf(0.0, float(hero.hp) - dmg)
+	if float(hero.hp) <= 0.0 and not bool(hero.downed): hero["downed"] = true; _check_wipe()
+func _progress_items(dt: float) -> void:
+	for it in items:
+		var h: Dictionary = heroes[int(it.row)]; var def: Dictionary = D.ITEMS[it.item_id]
+		if bool(h.downed) or float(it.freeze_t) > 0.0 or str(def.trigger_mode) == "PASSIVE": continue
+		it["current_cd"] = float(it.current_cd) + dt * (2.0 if float(it.haste_t) > 0.0 else 1.0) * (0.5 if float(it.get("slow_t", 0.0)) > 0.0 else 1.0)
+		if float(it.trigger_lock) > 0.0: continue
+		var mode: String = str(def.trigger_mode)
+		if mode == "CONDITION" and float(it.current_cd) >= float(def.internal_cd) - 1e-9 and E.eval_condition(self, it): _trigger(it, h)
+		elif mode == "CD" and float(it.current_cd) >= float(def.cooldown) - 1e-9: _trigger(it, h)
+		if result != "": return
+func _trigger(item: Dictionary, hero: Dictionary) -> void:
+	var def: Dictionary = D.ITEMS[item.item_id]
+	item["current_cd"] = maxf(0.0, float(item.current_cd) - float(def.cooldown)) if str(def.trigger_mode) == "CD" else 0.0
+	item["flash_t"] = 0.25; item["trigger_count"] = int(item.get("trigger_count", 0)) + 1
+	item["trigger_lock"] = D.TRIGGER_MIN_GAP; E.execute_item(self, item, hero); E.on_item_triggered(self, item)
+func _progress_boss(dt: float) -> void:
+	for s in boss.skills:
+		if bool(s.is_ultimate):
+			if bool(s.casting):
+				s["cast_rem"] = float(s.cast_rem) - dt
+				if float(s.cast_rem) > 1e-9: continue
+				s["cast_rem"] = 0.0; s["casting"] = false; s["current_cd"] = 0.0; s["break_pips"] = 0; s["freeze_accum_ult"] = 0.0
+				E.execute_boss_skill(self, s)
+				if result != "": return
+			else:
+				s["current_cd"] = float(s.current_cd) + dt
+				if float(s.current_cd) >= float(s.cooldown) - 1e-9: s["current_cd"] = float(s.cooldown); s["casting"] = true; s["cast_rem"] = float(s.cast_time); s["break_pips"] = int(s.shield_break); s["freeze_accum_ult"] = 0.0
+		elif float(s.freeze_t) <= 0.0:
+			s["current_cd"] = float(s.current_cd) + dt * (0.5 if float(s.get("slow_t", 0.0)) > 0.0 else 1.0) * (1.0 + 0.2 * float(boss.enrage_stacks))
+			if float(s.current_cd) >= float(s.cooldown) - 1e-9:
+				s["current_cd"] = float(s.current_cd) - float(s.cooldown); s["flash_t"] = 0.3
+				E.execute_boss_skill(self, s)
+				if result != "": return
+func _dec(v: float, dt: float) -> float: return 0.0 if v <= dt + 1e-9 else v - dt
+func _decrement(dt: float) -> void:
+	for h in heroes:
+		h["hit_flash"] = _dec(float(h.hit_flash), dt); h["taunt_t"] = _dec(float(h.taunt_t), dt)
+		if float(h.vuln_t) > 0.0:
+			h["vuln_t"] = _dec(float(h.vuln_t), dt)
+			if float(h.vuln_t) <= 0.0: h["vuln_stacks"] = 0
+	for it in items: it["freeze_t"] = _dec(float(it.freeze_t), dt); it["haste_t"] = _dec(float(it.haste_t), dt); it["trigger_lock"] = _dec(float(it.trigger_lock), dt); it["slow_t"] = _dec(float(it.get("slow_t", 0.0)), dt); it["flash_t"] = _dec(float(it.get("flash_t", 0.0)), dt)
+	boss["exposed_t"] = _dec(float(boss.exposed_t), dt)
+	for s in boss.skills:
+		s["slow_t"] = _dec(float(s.get("slow_t", 0.0)), dt); s["flash_t"] = _dec(float(s.get("flash_t", 0.0)), dt)
+		if bool(s.is_ultimate): continue
+		if float(s.freeze_t) > 0.0:
+			s["freeze_t"] = _dec(float(s.freeze_t), dt)
+			if float(s.freeze_t) <= 0.0: s["thaw_immunity_t"] = D.THAW_IMMUNITY_SEC
+		else: s["thaw_immunity_t"] = _dec(float(s.thaw_immunity_t), dt)
