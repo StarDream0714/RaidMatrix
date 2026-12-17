@@ -2,6 +2,16 @@ extends RefCounted
 ## Raid Matrix v0.2 纯静态效果执行器：四阶 + 战斗实时叠加 + 32 道具 + 21 首领技能 + 2D 剧场事件。
 
 const D := preload("res://raid_matrix/rm_data.gd")
+const NON_DIRECT_DMG_IDS: Array[String] = ["item_whetstone", "item_bastion_totem", "item_mana_siphon"]
+static func item_has_native_dmg(iid: String) -> bool:
+	return (D.ITEMS.get(iid, {}) as Dictionary).has("t_dmg") and not (iid in NON_DIRECT_DMG_IDS)
+static func item_has_native_shield(iid: String) -> bool:
+	return (D.ITEMS.get(iid, {}) as Dictionary).has("t_shield")
+static func item_has_native_heal(iid: String) -> bool:
+	return (D.ITEMS.get(iid, {}) as Dictionary).has("t_heal")
+static func item_has_native_crit(iid: String) -> bool:
+	var def: Dictionary = D.ITEMS.get(iid, {})
+	return str(def.get("trigger_mode", "")) != "PASSIVE" and float(def.get("crit", 0.0)) > 0.0
 
 static func _iid(item: Dictionary) -> String: return str(item.get("item_id", item.get("id", "")))
 static func _def(item: Dictionary) -> Dictionary: return D.ITEMS.get(_iid(item), {})
@@ -10,34 +20,78 @@ static func _tier(item: Dictionary) -> int: return int(item.get("tier", 0))
 static func _hero(sim: RefCounted, row: int) -> Dictionary: return sim.heroes[row] if row >= 0 and row < sim.heroes.size() else {}
 static func _cond(item: Dictionary) -> String: return str(item.get("condition", "")) if str(item.get("condition", "")) != "" else str(_def(item).get("default_condition", ""))
 
-static func val_dmg(item: Dictionary, fallback: float) -> float:
-	return D.tier_val(_iid(item), "dmg", _tier(item), fallback) + float(item.get("live_dmg", 0.0))
-static func val_def(item: Dictionary, key: String, fallback: float) -> float:
-	return D.tier_val(_iid(item), key.trim_prefix("t_"), _tier(item), fallback) + float(item.get("live_shield" if key == "shield" else "live_heal", 0.0))
-static func val_chg(item: Dictionary, fallback: float) -> float:
-	return D.tier_val(_iid(item), "charge", _tier(item), fallback)
-static func val_stk(item: Dictionary, fallback: float, kind: String = "burn") -> int:
-	return int(roundf(D.tier_val(_iid(item), "stacks", _tier(item), fallback))) + int(item.get("live_" + kind, 0))
+## 个人天赋解析（与 rm_sim.hero_skill_tier 同规则）：旧字符串视为银阶，新字典按 tier。
+static func _skills_tier(skills: Variant, sid: String) -> int:
+	if not (skills is Array): return -1
+	for e in (skills as Array):
+		if e is Dictionary:
+			var id: String = str(e.get("id", e.get("skill_id", e.get("sid", ""))))
+			if id == sid: return clampi(int(e.get("tier", 1)), 0, 3)
+		elif str(e) == sid: return 1
+	return -1
+static func _stier(hero: Dictionary, sid: String) -> int: return _skills_tier(hero.get("skills", []), sid)
 
-static func crit_chance(item: Dictionary, hero: Dictionary = {}) -> float:
-	var add: float = float(D.SKILLS["skill_crit_master"]["crit_add"]) if (hero.get("skills", []) as Array).has("skill_crit_master") else 0.0
+## 闪耀附魔的被动技能：主数值 ×2（仅被动生效，主动走多重施法）。
+static func _shiny_passive(item: Dictionary) -> bool:
+	return str(item.get("enchant", "")) == "shiny" and str(_def(item).get("trigger_mode", "")) == "PASSIVE"
+static func _shiny_mul(item: Dictionary) -> float: return 2.0 if _shiny_passive(item) else 1.0
+
+static func val_dmg(item: Dictionary, fallback: float) -> float:
+	return D.tier_val(_iid(item), "dmg", _tier(item), fallback) * _shiny_mul(item) + float(item.get("live_dmg", 0.0))
+static func val_def(item: Dictionary, key: String, fallback: float) -> float:
+	var k: String = key.trim_prefix("t_")
+	return D.tier_val(_iid(item), k, _tier(item), fallback) * _shiny_mul(item) + float(item.get("live_shield" if k == "shield" else "live_heal", 0.0))
+static func val_chg(item: Dictionary, fallback: float) -> float:
+	return D.tier_val(_iid(item), "charge", _tier(item), fallback) * _shiny_mul(item)
+static func val_stk(item: Dictionary, fallback: float, kind: String = "burn") -> int:
+	return int(roundf(D.tier_val(_iid(item), "stacks", _tier(item), fallback) * _shiny_mul(item))) + int(item.get("live_" + kind, 0))
+
+static func crit_chance(item: Dictionary, hero: Dictionary = {}, sim: RefCounted = null) -> float:
+	var add: float = 0.0
+	var cm_t: int = _stier(hero, "skill_crit_master")
+	if cm_t >= 0: add += D.skill_val("skill_crit_master", cm_t, "v1")
+	var ke_t: int = _stier(hero, "skill_keen_eye")
+	if ke_t >= 0: add += D.skill_val("skill_keen_eye", ke_t, "v1")
+	add += float(sim.team_crit_add) if sim != null else 0.0
 	return clampf(float(_def(item).get("crit", 0.0)) + float(item.get("live_crit", 0.0)) + add, 0.0, 1.0)
 static func crit_mult(hero: Dictionary = {}) -> float:
-	return float(D.SKILLS["skill_crit_master"]["crit_mult"]) if (hero.get("skills", []) as Array).has("skill_crit_master") else 1.5
+	var cm_t: int = _stier(hero, "skill_crit_master")
+	return D.skill_val("skill_crit_master", cm_t, "v2") if cm_t >= 0 else 1.5
 
-## 统一暴击判定（1.5x 倍率；武器暴击会唤醒左右相邻的狂热磨刀石永久累加伤害）。
+## 统一暴击判定（基础 1.5 倍；武器暴击会唤醒相邻磨刀石与右侧的疾影弹簧刃）。
 static func roll_crit(sim: RefCounted, item: Dictionary, hero: Dictionary = {}) -> bool:
-	if sim.rng.randf() >= crit_chance(item, hero): return false
+	if sim.rng.randf() >= crit_chance(item, hero, sim): return false
 	if str(_def(item).get("category", "")) == "WEAPON":
 		for dir in ["LEFT", "RIGHT"]:
 			for a in sim.get_adjacent_items(item, dir):
 				if _iid(a) == "item_whetstone": item["live_dmg"] = float(item.get("live_dmg", 0.0)) + 8.0
+	for a in sim.get_adjacent_items(item, "RIGHT"):
+		if _iid(a) == "item_switchblade": sim.charge_item(a, val_chg(a, 0.6), item)
+	if not hero.is_empty():
+		var bl_t: int = _stier(hero, "skill_melee_bloodlust")
+		if bl_t >= 0 and sim._cap(hero, "blood", 6):
+			for it in sim.items:
+				if int(it.get("row", -1)) == int(hero.get("row", -2)) and str(_def(it).get("category", "")) == "WEAPON":
+					it["live_dmg"] = float(it.get("live_dmg", 0.0)) + D.skill_val("skill_melee_bloodlust", bl_t, "v1")
+		var bv_t: int = _stier(hero, "skill_melee_battle_vigor")
+		if bv_t >= 0 and sim._cap(hero, "vigor", 8): sim.heal_hero(hero, D.skill_val("skill_melee_battle_vigor", bv_t, "v1"), hero)
+		var cr_t: int = _stier(hero, "skill_melee_combo_rush")
+		if cr_t >= 0 and sim._cap(hero, "rush", 6): sim._charge_hero_cd(hero, D.skill_val("skill_melee_combo_rush", cr_t, "v1"), 1)
 	return true
-## 给首领挂灼烧 / 剧毒：若来源英雄拥有 skill_venom_fire，层数按 ×1.35 取整（至少 +1）。
+## 给首领挂灼烧 / 剧毒：毒火精通按阶增层；毒素增效在剧毒附加时额外加层（每场限 4 次）。
 static func boss_dot(sim: RefCounted, hero: Dictionary, kind: String, stacks: int) -> int:
 	var n: int = stacks
-	if (hero.get("skills", []) as Array).has("skill_venom_fire"):
-		n = maxi(n + 1, int(roundf(float(stacks) * 1.35)))
+	var vf_t: int = _stier(hero, "skill_venom_fire")
+	if vf_t >= 0:
+		n = maxi(n + 1, int(roundf(float(stacks) * (1.0 + D.skill_val("skill_venom_fire", vf_t, "v1")))))
+	if kind == "poison":
+		var tx_t: int = _stier(hero, "skill_toxin_amp")
+		if tx_t >= 0 and int(hero.get("toxin_cnt", 0)) < 4:
+			n += int(roundf(D.skill_val("skill_toxin_amp", tx_t, "v1")))
+			hero["toxin_cnt"] = int(hero.get("toxin_cnt", 0)) + 1
+	if kind == "burn":
+		var em_t: int = _stier(hero, "skill_ember_mastery")
+		if em_t >= 0 and sim._cap(hero, "ember", 4): n += int(roundf(D.skill_val("skill_ember_mastery", em_t, "v1")))
 	sim.boss[kind] = int(sim.boss.get(kind, 0)) + n
 	return n
 
@@ -50,10 +104,14 @@ static func display_badges(item: Dictionary, sim_item: Dictionary, sim: RefCount
 	var pk_map: Dictionary = {"dmg": "dmg", "heal": "heal", "shield": "shield", "burn": "stacks", "poison": "stacks", "regen": "stacks"}
 	var out: Array[Dictionary] = []
 	for kind in ["dmg", "burn", "poison", "heal", "regen", "shield"]:
+		if kind == "dmg" and iid in NON_DIRECT_DMG_IDS: continue
 		if kind == "burn" and text_all.find("灼烧") < 0: continue
 		if kind == "poison" and text_all.find("剧毒") < 0: continue
 		if kind == "regen" and text_all.find("再生") < 0: continue
-		var base: int = int(roundf(D.tier_val(iid, str(pk_map[kind]), _tier(item), 0.0)))
+		var pk: String = "bonus" if kind == "burn" and bool((def.get("fx", {}) as Dictionary).get("burn_if_cleansed", false)) else str(pk_map[kind])
+		var base: int = int(roundf(D.tier_val(iid, pk, _tier(item), 0.0)))
+		if _shiny_passive(sim_item): base *= 2
+		if base <= 0: continue
 		var val: int = base + int(roundf(float(sim_item.get(str(live_keys[kind]), 0))))
 		if val <= 0: continue
 		if kind == "dmg" and sim != null and not sim_item.is_empty() and str(def.get("category", "")) == "WEAPON":
@@ -61,13 +119,24 @@ static func display_badges(item: Dictionary, sim_item: Dictionary, sim: RefCount
 				for a in sim.get_adjacent_items(sim_item, dir):
 					if _iid(a) == "item_whetstone": val = int(roundf(val * (1.0 + D.tier_val("item_whetstone", "dmg", _tier(a), 30.0) * 0.01)))
 		out.append({"kind": kind, "val": val, "base": base, "buffed": val > base})
+	if not sim_item.is_empty():
+		var am: int = int(sim_item.get("ammo_max", 0))
+		if am > 0: out.append({"kind": "ammo", "val": "弹 %d" % int(sim_item.get("ammo", 0)), "base": am, "buffed": int(sim_item.get("ammo", 0)) < am})
+		var en: String = str(sim_item.get("enchant", ""))
+		if D.ENCHANTS.has(en): out.append({"kind": "enchant", "val": str(D.ENCHANTS[en].get("short", "")), "base": 0, "buffed": false})
 	return out
+
+## 模板文案：把 {dmg}/{shield}/… 替换为当前品阶数值。
+static func _sub_tokens(tpl: String, n: Callable, f: Callable) -> String:
+	for k: String in ["dmg", "shield", "heal", "burn", "poison", "regen", "stacks", "buff", "bonus"]:
+		tpl = tpl.replace("{%s}" % k, str(n.call(k)))
+	return tpl.replace("{charge}", f.call("charge"))
 
 ## 品阶与战斗中实时叠加值：返回 (描述, 额外效果)。
 static func _fmt(iid: String, tier: int, si: Dictionary, sim: RefCounted) -> Array:
 	var t: int = clampi(tier, 0, D.Tier.DIAMOND)
 	var v: Dictionary = {}
-	for k: String in ["dmg", "shield", "heal", "stacks", "charge"]: v[k] = D.tier_val(iid, k, t)
+	for k: String in ["dmg", "shield", "heal", "stacks", "charge", "buff", "bonus"]: v[k] = D.tier_val(iid, k, t)
 	var live: Dictionary = {"dmg": "live_dmg", "shield": "live_shield", "heal": "live_heal", "burn": "live_burn", "poison": "live_poison", "regen": "live_regen"}
 	for k: String in ["dmg", "shield", "heal"]: v[k] += float(si.get(live[k], 0.0))
 	for k: String in ["burn", "poison", "regen"]: v[k] = float(int(roundf(D.tier_val(iid, "stacks", t))) + int(si.get(live[k], 0)))
@@ -81,104 +150,166 @@ static func _fmt(iid: String, tier: int, si: Dictionary, sim: RefCounted) -> Arr
 	var x: String = ""
 	match iid:
 		"item_core_frost_aegis":
-			d = "自身获得 %d 护盾，并为下方相邻技能充能 %s 秒。" % [n.call("shield"), f.call("charge")]
-			x = "每次触发永久 +8 护盾；自身受击累计 3 次时，为下方相邻技能充能 %s 秒。" % f.call("charge")
+			d = "自身获得 %d 护盾，并为下方相邻技能充能 %s 秒；每次触发本场永久 +8 护盾。" % [n.call("shield"), f.call("charge")]
+			x = "自身每受到首领攻击 3 次，为下方相邻技能充能 %s 秒。" % f.call("charge")
 		"item_core_cleave_axe":
-			d = "造成 %d 伤害；每份来自上方的充能使本次伤害 +25％，并为下方相邻技能施加加速 %s 秒。" % [n.call("dmg"), f.call("charge")]
-			x = "每次收到上方充能，本次战斗永久 +12 伤害，并为下方相邻施加加速 %s 秒。" % f.call("charge")
+			d = "造成 %d 伤害。" % n.call("dmg")
+			x = "每次受到上方相邻技能充能时，本场永久 +12 伤害、下次施放伤害额外 +25％，并为下方相邻技能施加 %s 秒加速。" % f.call("charge")
 		"item_core_pyro_staff":
-			d = "造成 %d 伤害并附加 %d 层灼烧。" % [n.call("dmg"), n.call("burn")]
-			x = "每次触发本次战斗永久 +1 灼烧；首领处于暴露时，本次伤害额外 +50％。"
+			d = "造成 %d 伤害并附加 %d 层灼烧（首领处于暴露时本次伤害 +50％）；每次触发本场永久 +1 层灼烧。" % [n.call("dmg"), n.call("burn")]
+			x = ""
 		"item_core_holy_prayer":
-			d = "为生命百分比最低的存活队友回复 %d 生命，并驱散 1 层剧毒与 1 层灼烧。" % n.call("heal")
-			x = "每次触发本次战斗永久 +8 治疗；上方相邻技能每次触发，本核心充能 %s 秒。" % f.call("charge")
+			d = "为生命比例最低的存活队友回复 %d 生命并驱散 1 层剧毒与 1 层灼烧；每次触发本场永久 +8 治疗。" % n.call("heal")
+			x = "上方相邻技能每次触发时，为本技能充能 %s 秒。" % f.call("charge")
 		"item_thorn_mail":
-			d = "自身每次受到首领攻击，反弹 %d 伤害。" % n.call("dmg")
-			x = "反弹后为右侧相邻技能充能 %s 秒。" % f.call("charge")
+			d = "自身每次受到首领攻击，反弹 %d 伤害，并为右侧相邻技能充能 %s 秒。" % [n.call("dmg"), f.call("charge")]
+			x = ""
 		"item_frost_hammer":
-			d = "首领吟唱大招时，破招 1 格并造成 %d 伤害。" % n.call("dmg")
-			x = "当常规技能冷却过半时触发，改为冻结该技能槽 2.0 秒。"
+			d = "首领吟唱大招触发时，破招 1 格并造成 %d 伤害；切换为首领常规冷却 ≥ 80％ 触发时，改为冻结随机 1 个首领常规技能槽 2.0 秒。" % n.call("dmg")
+			x = ""
 		"item_resolve_emblem":
-			d = "自身获得 %d 护盾，下方相邻队友获得 %d 护盾。" % [n.call("shield"), int(roundf(float(v.shield) * 35.0 / 60.0))]
-			x = "护盾值随品阶提升，为下方队友分担前排压力。"
+			d = "自身获得 %d 护盾，下方相邻队友获得 %d 护盾；每次触发本场永久 +8 护盾。" % [n.call("shield"), int(roundf(float(v.shield) * 35.0 / 60.0))]
+			x = ""
 		"item_frost_banner":
-			d = "冻结随机 1 个首领常规技能槽 2.0 秒。"
-			x = "下方相邻技能获得 %s 秒加速。" % f.call("charge")
+			d = "冻结随机 1 个首领常规技能槽 2.0 秒，并为下方相邻技能施加 %s 秒加速。" % f.call("charge")
+			x = ""
 		"item_taunt_roar":
 			d = "嘲讽首领 6.5 秒，并为自身提供 %d 护盾。" % n.call("shield")
-			x = "嘲讽期间把首领攻击拉向自身，保护脆弱队友。"
+			x = ""
 		"item_whetstone":
-			d = "左右相邻攻击技能伤害 +%d％。" % n.call("dmg")
-			x = "左右相邻攻击技能每次暴击永久获得 +8 伤害。"
+			d = "左右相邻武器技能伤害 +%d％；左右相邻武器每次暴击时，该武器本场永久 +8 伤害。" % n.call("dmg")
+			x = ""
 		"item_armor_dagger":
-			d = "造成 %d 伤害，暴击时为右侧相邻技能充能 %s 秒。" % [n.call("dmg"), f.call("charge")]
-			x = "暴击时造成 1.5 倍伤害，本次战斗永久 +8 伤害与 +5％ 暴击率，并给右侧相邻技能充能。"
+			d = "造成 %d 伤害；本次暴击时本场永久 +8 伤害与 +5％ 暴击率，并为右侧相邻技能充能 %s 秒。" % [n.call("dmg"), f.call("charge")]
+			x = ""
 		"item_resonance_drum":
-			d = "上方相邻触发时，为下方相邻技能充能 %s 秒。" % f.call("charge")
-			x = "下方相邻触发时，自身回复 %d 生命。" % n.call("heal")
+			d = "上方相邻技能触发时，为下方相邻技能充能 %s 秒；下方相邻技能触发时，自身回复 %d 生命。" % [f.call("charge"), n.call("heal")]
+			x = ""
 		"item_frost_bolt":
-			d = "造成 %d 伤害，并随机冻结 1 个首领技能槽 1.5 秒。" % n.call("dmg")
-			x = "首领吟唱大招时优先命中大招槽，并削减 1 格破招盾。"
+			d = "造成 %d 伤害，并冻结 1 个首领技能槽 1.5 秒（首领吟唱大招时优先命中大招槽并削减 1 格破招盾）。" % n.call("dmg")
+			x = ""
 		"item_flame_catalyst":
-			d = "立刻额外结算一次首领当前灼烧伤害，并附加 %d 层灼烧。" % n.call("burn")
-			x = "灼烧层数越高，额外结算的伤害越高。"
+			d = "立刻额外结算一次首领当前灼烧层数等额伤害，并附加 %d 层灼烧；每次触发本场永久 +1 层灼烧。" % n.call("burn")
+			x = ""
 		"item_arcane_orb":
-			d = "左侧相邻每触发 3 次，对首领造成 %d 伤害。" % n.call("dmg")
-			x = "左侧相邻每触发 3 次释放一次，且每次释放永久 +35 伤害。"
+			d = "左侧相邻技能每触发 3 次，对首领造成 %d 伤害，且每次释放本场永久 +35 伤害。" % n.call("dmg")
+			x = ""
 		"item_execute_blades":
 			d = "连发 3 次，每次造成 %d 伤害。" % n.call("dmg")
-			x = "首领暴露或生命低于 35％ 时触发，趁势扩大爆发。"
+			x = ""
 		"item_cleanse_chime":
-			d = "驱散全队 %d 层减益，并全队回复 %d 生命。" % [n.call("burn"), n.call("heal")]
-			x = "任意队友减益层数过高或被冻结时触发，及时化解危机。"
+			d = "驱散全队 %d 层减益（含解除 1 个冻结），并全队回复 %d 生命。" % [n.call("burn"), n.call("heal")]
+			x = ""
 		"item_life_spring":
-			d = "全队获得 %d 层再生。" % n.call("regen")
-			x = "上方相邻技能获得 %s 秒加速。" % f.call("charge")
+			d = "全队获得 %d 层再生，并为上方相邻技能施加 %s 秒加速；每次触发本场永久 +1 层再生。" % [n.call("regen"), f.call("charge")]
+			x = ""
 		"item_wind_hourglass":
-			d = "上方相邻与左侧相邻技能各充能 %s 秒。" % f.call("charge")
-			x = "纯充能辅助，不直接造成伤害。"
+			d = "为上方相邻与左侧相邻技能各充能 %s 秒。" % f.call("charge")
+			x = ""
 		"item_revive_emblem":
-			d = "每场限 1 次：复活阵亡队友至 35％ 最大生命，并给予 %d 护盾。" % n.call("shield")
-			x = "只在队友阵亡时触发，是绝境翻盘的关键保险。"
+			d = "每场限 1 次：复活 1 名阵亡队友至 35％ 最大生命，并给予 %d 护盾。" % n.call("shield")
+			x = ""
 		"item_mirror_shield":
-			d = "自身获得 %d 护盾，并解除本行 1 个冻结。" % n.call("shield")
-			x = "为右侧相邻技能施加 %s 秒加速。" % f.call("charge")
+			d = "自身获得 %d 护盾，解除本行 1 个冻结，并为右侧相邻技能施加 %s 秒加速。" % [n.call("shield"), f.call("charge")]
+			x = ""
 		"item_bastion_totem":
-			d = "自身与下方相邻队友受到的直接伤害降低 %d％。" % n.call("dmg")
-			x = "自身每受击 2 次，为下方相邻技能充能 %s 秒。" % f.call("charge")
+			d = "自身与下方相邻队友受到的直接伤害降低 %d％；自身每受击 2 次，为下方相邻技能充能 %s 秒。" % [n.call("dmg"), f.call("charge")]
+			x = ""
 		"item_vamp_cleaver":
-			d = "造成 %d 伤害，并回复 35％ 伤害值生命。" % n.call("dmg")
-			x = "每次触发本次战斗永久 +12 伤害；上方相邻触发时额外 +15％。"
+			d = "造成 %d 伤害并回复 35％ 伤害值生命；每次触发本场永久 +12 伤害。" % n.call("dmg")
+			x = "上方相邻技能每次触发时，使本技能下次施放伤害额外 +15％（可叠加）。"
 		"item_interrupt_kick":
-			d = "首领吟唱大招时，打断 1 格破招盾并造成 %d 伤害。" % n.call("dmg")
-			x = "打断后为右侧相邻技能充能 %s 秒。" % f.call("charge")
+			d = "破招 1 格并造成 %d 伤害，同时为右侧相邻技能充能 %s 秒。" % [n.call("dmg"), f.call("charge")]
+			x = ""
 		"item_venom_flask":
-			d = "给首领附加 %d 层剧毒。" % n.call("poison")
-			x = "为下方相邻技能充能 %s 秒。" % f.call("charge")
+			d = "为首领附加 %d 层剧毒，并为下方相邻技能充能 %s 秒。" % [n.call("poison"), f.call("charge")]
+			x = ""
 		"item_time_prism":
-			d = "左邻每触发 1 次，立即为右邻充能 %s 秒。" % f.call("charge")
-			x = "同时给右邻附加 1.0 秒加速。"
+			d = "左侧相邻技能每触发 1 次，立即为右侧相邻技能充能 %s 秒并施加 1.0 秒加速。" % f.call("charge")
+			x = ""
 		"item_aegis_ward":
-			d = "全队获得 %d 护盾，并解除全队 1 个冻结。" % n.call("shield")
-			x = "为上方相邻技能充能 %s 秒。" % f.call("charge")
+			d = "全队获得 %d 护盾并解除全队各 1 个冻结，同时为上方相邻技能充能 %s 秒。" % [n.call("shield"), f.call("charge")]
+			x = ""
 		"item_spirit_link":
-			d = "上方相邻每触发 1 次，为生命最低的队友回复 %d 生命。" % n.call("heal")
-			x = "同时为目标附加 %d 层再生。" % n.call("regen")
+			d = "上方相邻技能每触发 1 次，为生命比例最低的队友回复 %d 生命并附加 %d 层再生。" % [n.call("heal"), n.call("regen")]
+			x = ""
+		"item_glacier_mace":
+			d = "造成 %d 伤害（若自身护盾 ≥ 200 则本次伤害 +40％），并冻结随机 1 个首领常规技能槽 1.2 秒。" % n.call("dmg")
+			x = ""
+		"item_spike_bulwark":
+			d = "自身获得 %d 护盾；若左右相邻存在加速中的技能或本场受击 ≥ 4 次，额外对首领造成 %d 伤害。" % [n.call("shield"), n.call("dmg")]
+			x = ""
+		"item_ammo_pack":
+			d = "自身获得 %d 护盾，为下方相邻技能充能 %s 秒（若为弹药技能则同时装填 1 发弹药）。" % [n.call("shield"), f.call("charge")]
+			x = ""
+		"item_frost_crystal":
+			d = "每当首领技能被冻结，自身获得 %d 护盾并为下方相邻技能充能 %s 秒（每场限 6 次）。" % [n.call("shield"), f.call("charge")]
+			x = ""
+		"item_grape_cannon":
+			d = "消耗 1 发弹药，造成 %d 伤害并附加 %d 层灼烧（无弹药时跳过触发）。" % [n.call("dmg"), n.call("burn")]
+			x = "受到上方相邻技能充能或装填效果时，补充 1 发弹药。"
+		"item_powder_horn":
+			d = "造成 %d 伤害，为右侧与下方相邻弹药技能各装填 1 发弹药，并使其本场永久 +%d 伤害（每件上限 5 次）。" % [n.call("dmg"), n.call("buff")]
+			x = ""
+		"item_switchblade":
+			d = "造成 %d 伤害。" % n.call("dmg")
+			x = "左侧相邻技能触发暴击时，本技能立刻充能 %s 秒。" % f.call("charge")
+		"item_chain_flail":
+			d = "造成 %d 伤害。" % n.call("dmg")
+			x = "若上方相邻技能 1.5 秒内触发过，本次额外施放 1 次（每场限 2 次）。"
+		"item_arcane_mortar":
+			d = "消耗 1 发弹药，造成 %d 伤害，首领吟唱大招时额外破招 1 格（无弹药时跳过触发）。" % n.call("dmg")
+			x = "受到上方相邻技能充能或装填效果时，补充 1 发弹药。"
+		"item_weld_spark":
+			d = "为首领附加 %d 层灼烧。" % n.call("burn")
+			x = "若上方相邻技能 1.5 秒内触发过，本次额外施放 1 次（每场限 2 次）。"
+		"item_nightshade_vial":
+			d = "为首领附加 %d 层剧毒，并为下方相邻技能充能 %s 秒。" % [n.call("poison"), f.call("charge")]
+			x = "每当任一队友执行驱散时，立即为下方相邻技能充能 %s 秒，并使本技能本场剧毒 +1（上限 +4）。" % f.call("charge")
+		"item_mana_siphon":
+			d = "上方相邻产盾或治疗技能触发时，使右侧相邻技能加速 1.2 秒并本场永久 +%d 伤害（每场限 5 次）。" % n.call("dmg")
+			x = ""
+		"item_holy_smite":
+			d = "造成 %d 伤害并附加 %d 层灼烧。" % [n.call("dmg"), n.call("burn")]
+			x = "本角色每次治疗队友时，本技能本场伤害永久 +%d（每场限 6 次）。" % n.call("bonus")
+		"item_radiant_lance":
+			d = "造成 %d 伤害，并回复生命比例最低的队友 %d 生命。" % [n.call("dmg"), n.call("heal")]
+			x = "若上方相邻技能 1.5 秒内触发过，本次额外施放 1 次（每场限 2 次）。"
+		"item_remedy_incense":
+			d = "全队获得 %d 层再生。" % n.call("regen")
+			x = "自身受到加速或充能时，为右侧相邻技能充能 %s 秒并装填 1 发弹药（每场限 6 次）。" % f.call("charge")
+		"item_purify_beacon":
+			d = "驱散全队 2 层减益，对首领造成 %d 伤害，并为上方相邻技能充能 %s 秒。" % [n.call("dmg"), f.call("charge")]
+			x = ""
 		"item_relic_colossus_wall":
-			d = "自身获得 %d 护盾。" % n.call("shield")
-			x = "下方全部相邻技能充能 %s 秒并加速 2.0 秒。" % f.call("charge")
+			d = "自身获得 %d 护盾，为下方全部相邻技能充能 %s 秒并施加 2.0 秒加速；每次触发本场永久 +20 护盾。" % [n.call("shield"), f.call("charge")]
+			x = ""
 		"item_relic_godslayer_blades":
-			d = "造成 %d 伤害，暴击时为下方全部相邻技能充能 %s 秒。" % [n.call("dmg"), f.call("charge")]
-			x = "上方任意技能触发时本刃充能 0.5 秒。"
+			d = "造成 %d 伤害，暴击时为下方全部相邻技能充能 %s 秒；每次触发本场永久 +20 伤害。" % [n.call("dmg"), f.call("charge")]
+			x = "上方相邻技能每次触发时，为本终极技充能 0.5 秒。"
 		"item_relic_astral_cannon":
-			d = "造成 %d 伤害，并附加 %d 层灼烧。" % [n.call("dmg"), n.call("burn")]
-			x = "首领正在吟唱大招时，直接打碎 2 格破招盾。"
+			d = "造成 %d 伤害并附加 %d 层灼烧（首领吟唱大招时直接破招 2 格）；每次触发本场永久 +25 伤害与 +2 层灼烧。" % [n.call("dmg"), n.call("burn")]
+			x = ""
 		"item_relic_world_tree":
-			d = "全队回复 %d 生命，驱散 %d 层减益，并附加 %d 层再生。" % [n.call("heal"), n.call("burn"), n.call("regen")]
-			x = "上方相邻每触发 1 次，本终极技能充能 0.5 秒。"
+			d = "全队回复 %d 生命、驱散 %d 层减益并附加 %d 层再生；每次触发本场永久 +20 治疗与 +1 层再生。" % [n.call("heal"), n.call("burn"), n.call("regen")]
+			x = "上方相邻技能每次触发时，为本终极技充能 0.5 秒。"
+		"item_diamond_singularity":
+			d = "造成 %d 伤害，附加 %d 层灼烧与 %d 层剧毒，并为上方与下方全部相邻技能充能 %s 秒。" % [n.call("dmg"), n.call("burn"), n.call("poison"), f.call("charge")]
+			x = ""
+		"item_diamond_aegis_halo":
+			d = "全队获得 %d 护盾并回复 %d 生命、解除各 2 个冻结，并为上方与下方全部相邻技能施加 %s 秒加速。" % [n.call("shield"), n.call("heal"), f.call("charge")]
+			x = ""
 		_:
 			var def: Dictionary = D.ITEMS.get(iid, {})
-			d = str(def.get("desc", "")); x = str(def.get("extra", ""))
+			if def.has("fmt_d") or def.has("fmt_x"):
+				d = _sub_tokens(str(def.get("fmt_d", "")), n, f)
+				x = _sub_tokens(str(def.get("fmt_x", "")), n, f)
+			else:
+				d = str(def.get("desc", "")); x = str(def.get("extra", ""))
+	var en: String = str(si.get("enchant", ""))
+	if D.ENCHANTS.has(en):
+		var ed: Dictionary = D.ENCHANTS[en]
+		x = (x + "\n" if x != "" else "") + "【附魔·%s】%s" % [str(ed.get("name", "")), str(ed.get("desc", ""))]
 	return [d, x]
 
 ## 按目标品阶（叠加战斗实时 live_*）生成主效果说明。
@@ -192,7 +323,10 @@ static func format_extra(item_id: String, tier: int) -> String:
 static func _act(sim: RefCounted, hero: Dictionary, item: Dictionary) -> void:
 	var iid: String = _iid(item)
 	if hero.is_empty() or iid in ["item_wind_hourglass", "item_time_prism", "item_whetstone", "item_bastion_totem"]: return
-	var act: String = "taunt" if iid == "item_taunt_roar" else ("shield" if iid in ["item_core_frost_aegis", "item_resolve_emblem", "item_mirror_shield", "item_aegis_ward", "item_relic_colossus_wall"] else ("heal" if iid in ["item_core_holy_prayer", "item_cleanse_chime", "item_life_spring", "item_revive_emblem", "item_resonance_drum", "item_spirit_link", "item_relic_world_tree"] else "attack"))
+	var act: String = "taunt" if iid == "item_taunt_roar" else ("shield" if iid in ["item_core_frost_aegis", "item_resolve_emblem", "item_mirror_shield", "item_aegis_ward", "item_relic_colossus_wall", "item_spike_bulwark", "item_ammo_pack", "item_frost_crystal", "item_diamond_aegis_halo"] else ("heal" if iid in ["item_core_holy_prayer", "item_cleanse_chime", "item_life_spring", "item_revive_emblem", "item_resonance_drum", "item_spirit_link", "item_relic_world_tree", "item_remedy_incense", "item_radiant_lance"] else "attack"))
+	var fx: Dictionary = _def(item).get("fx", {}) as Dictionary
+	if not fx.is_empty():
+		act = "taunt" if fx.has("taunt") else ("shield" if fx.has("shield") or fx.has("team_shield") else ("heal" if fx.has("heal_low") or fx.has("team_heal") or fx.has("team_regen") else "attack"))
 	sim.emit_fx({"kind": "actor_action", "row": int(hero.get("row", 0)), "act": act, "color": D.CATEGORY_COLORS.get(str(_def(item).get("category", "")), Color.WHITE)})
 
 static func _above(sim: RefCounted, item: Dictionary) -> Dictionary:
@@ -247,9 +381,87 @@ static func bastion_reduction(sim: RefCounted, hero: Dictionary) -> float:
 		best = maxf(best, D.tier_val("item_bastion_totem", "dmg", _tier(it), 15.0) * 0.01)
 	return best
 
-static func _hit(sim: RefCounted, hero: Dictionary, item: Dictionary, fallback: float, mult: float = 1.0) -> int:
-	var crit: bool = roll_crit(sim, item, hero)
+static func _hit(sim: RefCounted, hero: Dictionary, item: Dictionary, fallback: float, mult: float = 1.0, force_crit: int = -1) -> int:
+	var crit: bool = roll_crit(sim, item, hero) if force_crit < 0 else force_crit > 0
 	return sim.deal_boss_damage(hero, val_dmg(item, fallback) * mult * weapon_bonus_mult(sim, item) * (crit_mult(hero) if crit else 1.0), item, _name(item), crit)
+
+## 数据驱动效果执行器：按 fx 键组合结算，避免逐技能分支。
+static func _exec_fx(sim: RefCounted, item: Dictionary, hero: Dictionary, fx: Dictionary) -> void:
+	var iid: String = _iid(item)
+	var tier: int = _tier(item)
+	if fx.has("taunt"):
+		sim._taunt_counter += 1; hero["taunt_seq"] = sim._taunt_counter
+		hero["taunt_t"] = maxf(float(hero.get("taunt_t", 0.0)), float(fx.taunt))
+	if bool(fx.get("dmg", false)):
+		var hits: int = int(fx.get("hits", 1))
+		var dm: float = 1.5 if bool(fx.get("exec_mult", false)) and (_exposed(sim) or _low(sim)) else 1.0
+		var crit_dirs: Array = fx.get("crit_charge_dirs", [])
+		var crit_roll: int = -1
+		if not crit_dirs.is_empty(): crit_roll = 1 if roll_crit(sim, item, hero) else 0
+		for i in hits: _hit(sim, hero, item, 0.0, dm, crit_roll)
+		if crit_roll == 1:
+			for dir in crit_dirs: _affect(sim, item, str(dir), 0.8)
+	if bool(fx.get("shield", false)):
+		sim.add_hero_shield(hero, val_def(item, "t_shield", 0.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0), item)
+	if bool(fx.get("team_shield", false)):
+		var tsh: float = val_def(item, "t_shield", 0.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0)
+		for h in sim.heroes:
+			if not h.get("downed", false): sim.add_hero_shield(h, tsh, item)
+	if bool(fx.get("heal_low", false)):
+		var low: Dictionary = _lowest(sim)
+		if not low.is_empty(): sim.heal_hero(low, val_def(item, "t_heal", 0.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0), hero, item)
+	if bool(fx.get("team_heal", false)):
+		var tlh: float = val_def(item, "t_heal", 0.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0)
+		for h in sim.heroes:
+			if not h.get("downed", false): sim.heal_hero(h, tlh, hero, item)
+	if bool(fx.get("burn", false)): boss_dot(sim, hero, "burn", val_stk(item, 0.0, "burn"))
+	if bool(fx.get("poison", false)): boss_dot(sim, hero, "poison", val_stk(item, 0.0, "poison"))
+	if fx.has("detonate_poison") and int(sim.boss.get("poison", 0)) > 0:
+		sim.deal_boss_damage(hero, floorf(float(sim.boss.poison) * float(fx.detonate_poison)), item, _name(item))
+	if bool(fx.get("team_regen", false)):
+		for h in sim.heroes:
+			if not h.get("downed", false): h["regen"] = int(h.get("regen", 0)) + val_stk(item, 0.0, "regen")
+	if bool(fx.get("low_regen", false)): _dot(_lowest(sim), "regen", val_stk(item, 0.0, "regen"))
+	if fx.has("team_cleanse"):
+		var cn: int = int(fx.team_cleanse)
+		if cn < 0: cn = val_stk(item, 2.0)
+		var cleared: bool = false
+		for h in sim.heroes:
+			if h.get("downed", false): continue
+			if int(h.get("burn", 0)) > 0 or int(h.get("poison", 0)) > 0: cleared = true
+			for it in sim.items:
+				if int(it.get("row", -1)) == int(h.get("row", 0)) and float(it.get("freeze_t", 0.0)) > 0.0: cleared = true
+			sim.dispel_hero(h, cn, hero)
+		if cleared and bool(fx.get("dmg_if_cleansed", false)):
+			_hit(sim, hero, item, 0.0)
+			if bool(fx.get("burn_if_cleansed", false)): boss_dot(sim, hero, "burn", int(roundf(D.tier_val(iid, "bonus", tier, 3.0))))
+	if fx.has("low_cleanse"): sim.dispel_hero(_lowest(sim), int(fx.low_cleanse), hero)
+	if fx.has("break"): sim.apply_boss_interrupt(int(fx.get("break", 0)), str(hero.get("name", "")), hero)
+	if fx.has("break_ult") and _ult_casting(sim):
+		sim.apply_boss_interrupt(int(fx.break_ult), str(hero.get("name", "")), hero)
+		if float(fx.get("expose_ult", 0.0)) > 0.0: sim.boss["exposed_t"] = maxf(float(sim.boss.get("exposed_t", 0.0)), float(fx.get("expose_ult", 0.0)))
+	if fx.has("freeze_norm"): _freeze_slot(sim, false, true, float(fx.freeze_norm))
+	if fx.has("slow_norm"):
+		var ss: Dictionary = sim.pick_boss_slot(false, true)
+		if not ss.is_empty(): ss["slow_t"] = maxf(float(ss.get("slow_t", 0.0)), float(fx.slow_norm))
+	if fx.has("team_dmg_pct"):
+		sim.add_team_buff("dmg_pct", D.tier_val(iid, "buff", tier, 4.0) * 0.01, iid + "_dmg_" + str(item.get("uid", 0)), int(fx.team_dmg_pct))
+	if fx.has("team_crit"):
+		sim.add_team_buff("crit", D.tier_val(iid, "bonus" if fx.has("team_dmg_pct") else "buff", tier, 4.0) * 0.01, iid + "_crit_" + str(item.get("uid", 0)), int(fx.team_crit))
+	if fx.has("team_red"):
+		sim.add_team_buff("dmg_red", D.tier_val(iid, "buff", tier, 4.0) * 0.01, iid + "_red_" + str(item.get("uid", 0)), int(fx.team_red))
+	if bool(fx.get("team_charge", false)): sim._charge_team_cd(val_chg(item, 0.7), 0)
+	if fx.has("team_haste"):
+		var ths: float = float(fx.team_haste)
+		sim.haste_team_all(ths if ths >= 0.0 else val_chg(item, 1.6))
+	for dir in (fx.get("charge_dirs", []) as Array): _affect(sim, item, str(dir), 0.5)
+	for dir in (fx.get("haste_dirs", []) as Array):
+		var hsec: float = float(fx.get("haste_sec", 0.0))
+		_affect(sim, item, str(dir), 0.0, hsec if hsec > 0.0 else val_chg(item, 1.2))
+	for dir in (fx.get("reload_dirs", []) as Array):
+		for a in sim.get_adjacent_items(item, str(dir)): sim.reload_item(a, int(fx.get("reload_amt", 1)), item)
+	if fx.has("grow"):
+		for k in (fx.grow as Dictionary): _add(item, "live_" + str(k), float(fx.grow[k]))
 static func _add(obj: Dictionary, key: String, v: float) -> void:
 	obj[key] = float(obj.get(key, 0.0)) + v
 static func _affect(sim: RefCounted, item: Dictionary, dir: String, charge: float, haste: float = 0.0) -> void:
@@ -269,12 +481,13 @@ static func _hit_all(sim: RefCounted, dmg: float, actor: String, skill: String, 
 		if burn > 0: h["burn"] = int(h.get("burn", 0)) + burn
 		if poison > 0: h["poison"] = int(h.get("poison", 0)) + poison
 
-static func execute_item(sim: RefCounted, item: Dictionary, hero: Dictionary) -> void:
+static func execute_item(sim: RefCounted, item: Dictionary, hero: Dictionary, allow_multicast: bool = true) -> void:
 	_act(sim, hero, item)
-	match _iid(item):
+	var iid: String = _iid(item)
+	match iid:
 		"item_core_frost_aegis":
 			var sh: float = val_def(item, "t_shield", 85.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0)
-			sim.add_hero_shield(hero, sh); _add(item, "live_shield", 8.0); _affect(sim, item, "DOWN", 0.8)
+			sim.add_hero_shield(hero, sh, item); _add(item, "live_shield", 8.0); _affect(sim, item, "DOWN", 0.8)
 		"item_core_cleave_axe":
 			var bonus: int = int(item.get("charge_bonus", 0)); item["charge_bonus"] = 0
 			_hit(sim, hero, item, 75.0, 1.0 + 0.25 * bonus)
@@ -282,21 +495,21 @@ static func execute_item(sim: RefCounted, item: Dictionary, hero: Dictionary) ->
 			_hit(sim, hero, item, 115.0, 1.5 if _exposed(sim) else 1.0); boss_dot(sim, hero, "burn", val_stk(item, 5.0, "burn")); _add(item, "live_burn", 1)
 		"item_core_holy_prayer":
 			var low: Dictionary = _lowest(sim)
-			if not low.is_empty(): sim.heal_hero(low, val_def(item, "t_heal", 110.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0), hero)
+			if not low.is_empty(): sim.heal_hero(low, val_def(item, "t_heal", 110.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0), hero, item)
 			_add(item, "live_heal", 8.0)
 		"item_frost_hammer":
 			if _cond(item) == "BOSS_NORMAL_CD_GTE_80": _freeze_slot(sim, false, true, 2.0)
 			else: sim.apply_boss_interrupt(1, str(hero.get("name", "")), hero); _hit(sim, hero, item, 60.0)
 		"item_resolve_emblem":
 			var rs: float = val_def(item, "t_shield", 60.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0)
-			sim.add_hero_shield(hero, rs)
+			sim.add_hero_shield(hero, rs, item)
 			var below: Dictionary = _hero(sim, int(item.get("row", 0)) + 1)
-			if not below.is_empty() and not below.get("downed", false): sim.add_hero_shield(below, rs * 35.0 / 60.0)
+			if not below.is_empty() and not below.get("downed", false): sim.add_hero_shield(below, rs * 35.0 / 60.0, item)
 			_add(item, "live_shield", 8.0)
 		"item_frost_banner":
 			_freeze_slot(sim, false, true, 2.0); _affect(sim, item, "DOWN", 0.0, val_chg(item, 2.0))
 		"item_taunt_roar":
-			sim._taunt_counter += 1; hero["taunt_seq"] = sim._taunt_counter; hero["taunt_t"] = 6.5; sim.add_hero_shield(hero, val_def(item, "t_shield", 100.0))
+			sim._taunt_counter += 1; hero["taunt_seq"] = sim._taunt_counter; hero["taunt_t"] = 6.5; sim.add_hero_shield(hero, val_def(item, "t_shield", 100.0), item)
 		"item_armor_dagger":
 			var crit: bool = roll_crit(sim, item, hero); _hit(sim, hero, item, 38.0)
 			if crit: _add(item, "live_dmg", 8.0); _add(item, "live_crit", 0.05); _affect(sim, item, "RIGHT", 0.5)
@@ -311,7 +524,7 @@ static func execute_item(sim: RefCounted, item: Dictionary, hero: Dictionary) ->
 		"item_cleanse_chime":
 			var cc_heal: float = val_def(item, "t_heal", 40.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0)
 			for h in sim.heroes:
-				if not h.get("downed", false): sim.dispel_hero(h, val_stk(item, 3.0)); sim.heal_hero(h, cc_heal, hero)
+				if not h.get("downed", false): sim.dispel_hero(h, val_stk(item, 3.0), hero); sim.heal_hero(h, cc_heal, hero, item)
 		"item_life_spring":
 			for h in sim.heroes:
 				if not h.get("downed", false): h["regen"] = int(h.get("regen", 0)) + val_stk(item, 4.0, "regen")
@@ -322,12 +535,12 @@ static func execute_item(sim: RefCounted, item: Dictionary, hero: Dictionary) ->
 			if item.get("used_once", false): return
 			for h in sim.heroes:
 				if h.get("downed", false):
-					item["used_once"] = true; h["downed"] = false; h["hp"] = float(h.get("max_hp", 0.0)) * 0.35; sim.add_hero_shield(h, val_def(item, "t_shield", 120.0)); return
+					item["used_once"] = true; h["downed"] = false; h["hp"] = float(h.get("max_hp", 0.0)) * 0.35; sim.add_hero_shield(h, val_def(item, "t_shield", 120.0), item); return
 		"item_mirror_shield":
-			sim.add_hero_shield(hero, val_def(item, "t_shield", 55.0)); sim.dispel_hero(hero, 0); _affect(sim, item, "RIGHT", 0.0, val_chg(item, 1.5))
+			sim.add_hero_shield(hero, val_def(item, "t_shield", 55.0), item); sim.dispel_hero(hero, 0); _affect(sim, item, "RIGHT", 0.0, val_chg(item, 1.5))
 		"item_vamp_cleaver":
 			var vb: int = int(item.get("vamp_bonus", 0)); item["vamp_bonus"] = 0
-			sim.heal_hero(hero, float(_hit(sim, hero, item, 85.0, 1.0 + 0.15 * vb)) * 0.35, hero); _add(item, "live_dmg", 12.0)
+			sim.heal_hero(hero, float(_hit(sim, hero, item, 85.0, 1.0 + 0.15 * vb)) * 0.35, hero, item); _add(item, "live_dmg", 12.0)
 		"item_interrupt_kick":
 			sim.apply_boss_interrupt(1, str(hero.get("name", "")), hero); _hit(sim, hero, item, 75.0); _affect(sim, item, "RIGHT", 0.8)
 		"item_venom_flask":
@@ -335,10 +548,10 @@ static func execute_item(sim: RefCounted, item: Dictionary, hero: Dictionary) ->
 		"item_aegis_ward":
 			var aw_sh: float = val_def(item, "t_shield", 55.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0)
 			for h in sim.heroes:
-				if not h.get("downed", false): sim.add_hero_shield(h, aw_sh); sim.dispel_hero(h, 0)
+				if not h.get("downed", false): sim.add_hero_shield(h, aw_sh, item); sim.dispel_hero(h, 0)
 			_affect(sim, item, "UP", 0.6)
 		"item_relic_colossus_wall":
-			sim.add_hero_shield(hero, val_def(item, "t_shield", 220.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0)); _add(item, "live_shield", 20.0); _affect(sim, item, "DOWN", 1.2, 2.0)
+			sim.add_hero_shield(hero, val_def(item, "t_shield", 220.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0), item); _add(item, "live_shield", 20.0); _affect(sim, item, "DOWN", 1.2, 2.0)
 		"item_relic_godslayer_blades":
 			var gb_crit: bool = roll_crit(sim, item, hero); _hit(sim, hero, item, 180.0); _add(item, "live_dmg", 20.0)
 			if gb_crit: _affect(sim, item, "DOWN", 1.0)
@@ -348,22 +561,159 @@ static func execute_item(sim: RefCounted, item: Dictionary, hero: Dictionary) ->
 		"item_relic_world_tree":
 			var wt_heal: float = val_def(item, "t_heal", 180.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0)
 			for h in sim.heroes:
-				if not h.get("downed", false): sim.heal_hero(h, wt_heal, hero); sim.dispel_hero(h, 4); h["regen"] = int(h.get("regen", 0)) + val_stk(item, 6.0, "regen")
+				if not h.get("downed", false): sim.heal_hero(h, wt_heal, hero, item); sim.dispel_hero(h, val_stk(item, 4.0), hero); h["regen"] = int(h.get("regen", 0)) + val_stk(item, 6.0, "regen")
 			_add(item, "live_heal", 20.0); _add(item, "live_regen", 1)
+		"item_diamond_singularity":
+			_hit(sim, hero, item, 420.0)
+			boss_dot(sim, hero, "burn", val_stk(item, 12.0, "burn")); boss_dot(sim, hero, "poison", val_stk(item, 12.0, "poison"))
+			_affect(sim, item, "UP", 1.2); _affect(sim, item, "DOWN", 1.2)
+		"item_diamond_aegis_halo":
+			var dh_sh: float = val_def(item, "t_shield", 240.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0)
+			for dh_h in sim.heroes:
+				if dh_h.get("downed", false): continue
+				sim.add_hero_shield(dh_h, dh_sh, item)
+				sim.heal_hero(dh_h, val_def(item, "t_heal", 140.0), hero, item)
+				sim.dispel_hero(dh_h, 0); sim.dispel_hero(dh_h, 0)
+			_affect(sim, item, "UP", 0.0, val_chg(item, 2.5)); _affect(sim, item, "DOWN", 0.0, val_chg(item, 2.5))
+		"item_glacier_mace":
+			_hit(sim, hero, item, 50.0, 1.4 if float(hero.get("shield", 0.0)) >= 200.0 else 1.0)
+			_freeze_slot(sim, false, true, 1.2)
+		"item_spike_bulwark":
+			var sb_sh: float = val_def(item, "t_shield", 80.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0)
+			sim.add_hero_shield(hero, sb_sh, item)
+			var sb_fast: bool = false
+			for sb_dir in ["LEFT", "RIGHT"]:
+				for sb_a in sim.get_adjacent_items(item, sb_dir):
+					if float(sb_a.get("haste_t", 0.0)) > 0.0: sb_fast = true
+			if sb_fast or int(item.get("hit_counter", 0)) >= 4: _hit(sim, hero, item, 60.0)
+		"item_ammo_pack":
+			var ap_sh: float = val_def(item, "t_shield", 45.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0)
+			sim.add_hero_shield(hero, ap_sh, item)
+			_affect(sim, item, "DOWN", 0.6)
+		"item_grape_cannon":
+			_hit(sim, hero, item, 135.0); boss_dot(sim, hero, "burn", val_stk(item, 3.0, "burn"))
+		"item_powder_horn":
+			_hit(sim, hero, item, 12.0)
+			for ph_dir in ["RIGHT", "DOWN"]:
+				for ph_a in sim.get_adjacent_items(item, ph_dir):
+					if int(ph_a.get("ammo_max", 0)) <= 0: continue
+					sim.reload_item(ph_a, 1, item)
+					if int(ph_a.get("buff_cnt", 0)) < 5:
+						ph_a["buff_cnt"] = int(ph_a.get("buff_cnt", 0)) + 1
+						ph_a["live_dmg"] = float(ph_a.get("live_dmg", 0.0)) + D.tier_val("item_powder_horn", "buff", _tier(item), 8.0)
+		"item_switchblade":
+			_hit(sim, hero, item, 36.0)
+		"item_chain_flail":
+			_hit(sim, hero, item, 105.0)
+		"item_arcane_mortar":
+			_hit(sim, hero, item, 150.0)
+			if _ult_casting(sim): sim.apply_boss_interrupt(1, str(hero.get("name", "")), hero)
+		"item_weld_spark":
+			boss_dot(sim, hero, "burn", val_stk(item, 4.0, "burn"))
+		"item_nightshade_vial":
+			boss_dot(sim, hero, "poison", val_stk(item, 6.0, "poison")); _affect(sim, item, "DOWN", 0.8)
+		"item_holy_smite":
+			_hit(sim, hero, item, 55.0); boss_dot(sim, hero, "burn", val_stk(item, 3.0, "burn"))
+		"item_radiant_lance":
+			_hit(sim, hero, item, 95.0)
+			var rl_low: Dictionary = _lowest(sim)
+			if not rl_low.is_empty():
+				sim.heal_hero(rl_low, val_def(item, "t_heal", 40.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0), hero, item)
+		"item_remedy_incense":
+			for ri_h in sim.heroes:
+				if not ri_h.get("downed", false): ri_h["regen"] = int(ri_h.get("regen", 0)) + val_stk(item, 2.0, "regen")
+		"item_purify_beacon":
+			for pb_h in sim.heroes:
+				if not pb_h.get("downed", false): sim.dispel_hero(pb_h, 2, hero)
+			_hit(sim, hero, item, 80.0)
+			_affect(sim, item, "UP", 0.8)
+		_:
+			var fx: Dictionary = _def(item).get("fx", {}) as Dictionary
+			if not fx.is_empty(): _exec_fx(sim, item, hero, fx)
+	if allow_multicast and (iid in ["item_chain_flail", "item_weld_spark", "item_radiant_lance"] or bool((_def(item).get("fx", {}) as Dictionary).get("multicast_above", false))):
+		if int(item.get("multicast_uses", 0)) < 2 and _above_triggered(sim, item):
+			item["multicast_uses"] = int(item.get("multicast_uses", 0)) + 1
+			execute_item(sim, item, hero, false)
+
+static func _above_triggered(sim: RefCounted, item: Dictionary) -> bool:
+	for a in sim.get_adjacent_items(item, "UP"):
+		if sim.time - float(a.get("last_trig_t", -99.0)) <= 1.5 + 1e-9: return true
+	return false
+static func _is_shield_or_heal(def: Dictionary) -> bool:
+	if str(def.get("category", "")) == "ARMOR": return true
+	var d: String = str(def.get("desc", ""))
+	return d.find("护盾") >= 0 or d.find("治疗") >= 0 or d.find("回复") >= 0 or d.find("再生") >= 0
+static func _is_heal_item(item: Dictionary) -> bool:
+	var def: Dictionary = _def(item)
+	if def.has("t_heal"): return true
+	var d: String = str(def.get("desc", ""))
+	return d.find("治疗") >= 0 or d.find("回复") >= 0
 
 static func on_item_triggered(sim: RefCounted, src: Dictionary) -> void:
+	var src_def: Dictionary = _def(src)
+	var src_h: Dictionary = _hero(sim, int(src.get("row", 0)))
+	if not src_h.is_empty() and not bool(src_h.get("downed", false)):
+		var dg_t: int = _stier(src_h, "skill_defense_grid")
+		if dg_t >= 0 and not bool(src_h.get("def_grid_used", false)):
+			src_h["def_grid_used"] = true
+			sim.add_hero_shield(src_h, float(src_h.get("max_hp", 1.0)) * D.skill_val("skill_defense_grid", dg_t, "v1"))
+		var hn_t: int = _stier(src_h, "skill_steel_honing")
+		if hn_t >= 0 and str(src_def.get("category", "")) == "WEAPON" and int(src_h.get("honing_cnt", 0)) < 3:
+			src_h["honing_cnt"] = int(src_h.get("honing_cnt", 0)) + 1
+			var hn_v: float = D.skill_val("skill_steel_honing", hn_t, "v1")
+			for dir in ["LEFT", "RIGHT", "UP", "DOWN"]:
+				for a in sim.get_adjacent_items(src, dir): a["live_crit"] = float(a.get("live_crit", 0.0)) + hn_v
+		var cat: String = str(src_def.get("category", ""))
+		var os_t: int = _stier(src_h, "skill_opening_salvo")
+		if os_t >= 0 and (cat == "WEAPON" or cat == "SPELL") and sim._cap(src_h, "salvo", 1):
+			sim.deal_boss_damage(src_h, D.skill_val("skill_opening_salvo", os_t, "v1"), {}, "先发制人")
+		var ps_t: int = _stier(src_h, "skill_melee_parry_stance")
+		if ps_t >= 0 and cat == "WEAPON" and sim._tick(src_h, "parry", 3):
+			sim.add_hero_shield(src_h, D.skill_val("skill_melee_parry_stance", ps_t, "v1"))
+		var mb_t: int = _stier(src_h, "skill_caster_mana_barrier")
+		if mb_t >= 0 and sim._tick(src_h, "mbar", 3):
+			sim.add_hero_shield(src_h, D.skill_val("skill_caster_mana_barrier", mb_t, "v1"))
+		var sc_t: int = _stier(src_h, "skill_caster_star_convergence")
+		if sc_t >= 0 and sim._tick(src_h, "sconv", 4):
+			sim._charge_team_cd(D.skill_val("skill_caster_star_convergence", sc_t, "v1"), 2)
+			boss_dot(sim, src_h, "burn", int(roundf(D.skill_val("skill_caster_star_convergence", sc_t, "v2"))))
+	if str(src_def.get("category", "")) == "WEAPON":
+		for dir in ["LEFT", "RIGHT"]:
+			for a in sim.get_adjacent_items(src, dir):
+				if _iid(a) != "item_blood_oath" or int(a.get("proc_cnt", 0)) >= 8: continue
+				a["proc_cnt"] = int(a.get("proc_cnt", 0)) + 1
+				var bo_h: Dictionary = _hero(sim, int(a.get("row", 0)))
+				sim.heal_hero(bo_h, val_def(a, "t_heal", 18.0), bo_h, a)
+				src["live_dmg"] = float(src.get("live_dmg", 0.0)) + D.tier_val("item_blood_oath", "buff", _tier(a), 4.0) * _shiny_mul(a)
 	for a in sim.get_adjacent_items(src, "DOWN"):
+		if _iid(a) == "item_mana_siphon" and _is_shield_or_heal(src_def) and int(a.get("proc_cnt", 0)) < 5:
+			a["proc_cnt"] = int(a.get("proc_cnt", 0)) + 1
+			var ms_inc: float = D.tier_val("item_mana_siphon", "dmg", _tier(a), 10.0) * _shiny_mul(a)
+			for r in sim.get_adjacent_items(a, "RIGHT"):
+				sim.haste_item(r, 1.2, a)
+				r["live_dmg"] = float(r.get("live_dmg", 0.0)) + ms_inc
 		match _iid(a):
 			"item_core_holy_prayer": sim.charge_item(a, val_chg(a, 0.6), src)
 			"item_resonance_drum": _affect(sim, a, "DOWN", 0.5)
 			"item_vamp_cleaver": a["vamp_bonus"] = int(a.get("vamp_bonus", 0)) + 1
 			"item_spirit_link":
 				var low: Dictionary = _lowest(sim); var lh: Dictionary = _hero(sim, int(a.get("row", 0)))
-				if not low.is_empty(): sim.heal_hero(low, val_def(a, "t_heal", 30.0), lh); low["regen"] = int(low.get("regen", 0)) + val_stk(a, 1.0, "regen"); _act(sim, lh, a)
+				if not low.is_empty(): sim.heal_hero(low, val_def(a, "t_heal", 30.0), lh, a); low["regen"] = int(low.get("regen", 0)) + val_stk(a, 1.0, "regen"); _act(sim, lh, a)
 			"item_relic_godslayer_blades", "item_relic_world_tree": sim.charge_item(a, 0.5, src)
+			"item_rune_conduit":
+				if int(a.get("proc_cnt", 0)) < 10:
+					a["proc_cnt"] = int(a.get("proc_cnt", 0)) + 1
+					_affect(sim, a, "DOWN", 0.45)
+			"item_seraph_feather":
+				if int(a.get("proc_cnt", 0)) < 10:
+					a["proc_cnt"] = int(a.get("proc_cnt", 0)) + 1
+					var sf_h: Dictionary = _hero(sim, int(a.get("row", 0)))
+					for h in sim.heroes:
+						if not h.get("downed", false): sim.heal_hero(h, val_def(a, "t_heal", 16.0), sf_h, a)
+					_affect(sim, a, "LEFT", 0.4)
 	for a in sim.get_adjacent_items(src, "UP"):
 		if _iid(a) == "item_resonance_drum":
-			var rh: Dictionary = _hero(sim, int(a.get("row", 0))); sim.heal_hero(rh, val_def(a, "t_heal", 25.0), rh); _act(sim, rh, a)
+			var rh: Dictionary = _hero(sim, int(a.get("row", 0))); sim.heal_hero(rh, val_def(a, "t_heal", 25.0), rh, a); _act(sim, rh, a)
 	for a in sim.get_adjacent_items(src, "RIGHT"):
 		if _iid(a) == "item_time_prism": _affect(sim, a, "RIGHT", 0.4, 1.0)
 		elif _iid(a) == "item_arcane_orb":
@@ -377,10 +727,112 @@ static func on_hero_attacked(sim: RefCounted, hero: Dictionary) -> void:
 		if int(it.get("row", -1)) != int(hero.get("row", 0)): continue
 		match _iid(it):
 			"item_thorn_mail": _act(sim, hero, it); _hit(sim, hero, it, 25.0); _affect(sim, it, "RIGHT", 0.5)
+			"item_retribution_plate": _act(sim, hero, it); sim.add_hero_shield(hero, val_def(it, "t_shield", 24.0), it); _hit(sim, hero, it, 28.0)
 			"item_core_frost_aegis": _aegis_tick(sim, it)
 			"item_bastion_totem":
 				it["hit_counter"] = int(it.get("hit_counter", 0)) + 1
 				if int(it["hit_counter"]) >= 2: it["hit_counter"] = 0; _affect(sim, it, "DOWN", 0.6)
+			"item_spike_bulwark": it["hit_counter"] = int(it.get("hit_counter", 0)) + 1
+## 圣盾导流：同排自身通过护盾技能每获得 2 次护盾，全队获得护盾并为下方相邻技能充能（每场限 8 次）。
+static func on_hero_shielded(sim: RefCounted, hero: Dictionary, _src_item: Dictionary = {}) -> void:
+	for it in sim.items:
+		if _iid(it) != "item_aegis_conduit" or int(it.get("row", -1)) != int(hero.get("row", 0)) or int(it.get("proc_cnt", 0)) >= 8: continue
+		it["hit_counter"] = int(it.get("hit_counter", 0)) + 1
+		if int(it["hit_counter"]) < 2: continue
+		it["hit_counter"] = 0; it["proc_cnt"] = int(it.get("proc_cnt", 0)) + 1
+		_affect(sim, it, "DOWN", 0.6)
+		for h in sim.heroes:
+			if not h.get("downed", false): sim.add_hero_shield(h, val_def(it, "t_shield", 22.0), it)
+
+## 硬壳护佑：首次生命不高于 50％ 获得最大生命护盾（每场 1 次；由 rm_sim 在受伤后调用）。
+static func check_hard_shell(sim: RefCounted, hero: Dictionary) -> void:
+	var hs_t: int = _stier(hero, "skill_hard_shell")
+	if hs_t < 0 or bool(hero.get("downed", false)) or bool(hero.get("hard_shell_used", false)): return
+	if float(hero.get("hp", 0.0)) > float(hero.get("max_hp", 1.0)) * 0.5 + 1e-9: return
+	hero["hard_shell_used"] = true
+	sim.add_hero_shield(hero, float(hero.get("max_hp", 1.0)) * D.skill_val("skill_hard_shell", hs_t, "v1"))
+## 圣光惩戒：本角色每次治疗队友（heal_hero 实际生效且来源与目标不同）本场伤害成长。
+static func on_hero_healed(sim: RefCounted, source_hero: Dictionary) -> void:
+	for it in sim.items:
+		if _iid(it) != "item_holy_smite" or int(it.get("row", -1)) != int(source_hero.get("row", -2)): continue
+		if int(it.get("proc_cnt", 0)) >= 6: continue
+		it["proc_cnt"] = int(it.get("proc_cnt", 0)) + 1
+		it["live_dmg"] = float(it.get("live_dmg", 0.0)) + D.tier_val("item_holy_smite", "bonus", _tier(it), 8.0)
+## 宁神熏香：自身受到加速或充能 → 为右侧相邻充能并装填 1 发弹药（每场限 6 次）。
+static func on_item_charged(sim: RefCounted, target: Dictionary) -> void:
+	if _iid(target) != "item_remedy_incense": return
+	var owner_h: Dictionary = _hero(sim, int(target.get("row", 0)))
+	if owner_h.is_empty() or bool(owner_h.get("downed", false)) or int(target.get("proc_cnt", 0)) >= 6: return
+	target["proc_cnt"] = int(target.get("proc_cnt", 0)) + 1
+	for a in sim.get_adjacent_items(target, "RIGHT"):
+		sim.charge_item(a, val_chg(target, 0.7), target)
+		sim.reload_item(a, 1, target)
+## 首领常规槽被冻结生效：雪暴追击（每人上限 3 次）+ 霜晶折射（每件上限 6 次）。
+static func on_boss_frozen(sim: RefCounted, _slot: Dictionary = {}) -> void:
+	for h in sim.heroes:
+		if bool(h.get("downed", false)): continue
+		var ct_t: int = _stier(h, "skill_chill_tempo")
+		if ct_t >= 0 and sim._cap(h, "chill", 5): sim._charge_hero_cd(h, D.skill_val("skill_chill_tempo", ct_t, "v1"), 1)
+		var fw_t: int = _stier(h, "skill_caster_frost_ward")
+		if fw_t >= 0 and sim._cap(h, "fward", 5):
+			for a in sim.heroes:
+				if not bool(a.get("downed", false)): sim.add_hero_shield(a, D.skill_val("skill_caster_frost_ward", fw_t, "v1"))
+		var st_t: int = _stier(h, "skill_snowstorm")
+		if st_t < 0 or int(h.get("snow_cnt", 0)) >= 3: continue
+		var wpool: Array[Dictionary] = []
+		for it in sim.items:
+			if int(it.get("row", -1)) == int(h.get("row", 0)) and str(_def(it).get("category", "")) == "WEAPON": wpool.append(it)
+		if wpool.is_empty(): continue
+		h["snow_cnt"] = int(h.get("snow_cnt", 0)) + 1
+		var w: Dictionary = wpool[sim.rng.randi_range(0, wpool.size() - 1)]
+		w["live_dmg"] = float(w.get("live_dmg", 0.0)) + D.skill_val("skill_snowstorm", st_t, "v1")
+	for it in sim.items:
+		if _iid(it) != "item_frost_crystal": continue
+		var fc_h: Dictionary = _hero(sim, int(it.get("row", 0)))
+		if fc_h.is_empty() or bool(fc_h.get("downed", false)) or int(it.get("proc_cnt", 0)) >= 6: continue
+		it["proc_cnt"] = int(it.get("proc_cnt", 0)) + 1
+		sim.add_hero_shield(fc_h, val_def(it, "t_shield", 40.0), it)
+		for a in sim.get_adjacent_items(it, "DOWN"): sim.charge_item(a, val_chg(it, 0.5), it)
+## 逆境磨炼：本角色技能被冻结或减速时随机 1 件技能成长（每人上限 3 次）。
+static func on_item_disciplined(sim: RefCounted, hero: Dictionary) -> void:
+	if hero.is_empty() or bool(hero.get("downed", false)): return
+	var dc_t: int = _stier(hero, "skill_disciplined")
+	if dc_t < 0 or int(hero.get("disc_cnt", 0)) >= 3: return
+	var pool: Array[Dictionary] = []
+	for it in sim.items:
+		var iid: String = _iid(it)
+		if int(it.get("row", -1)) == int(hero.get("row", 0)) and (item_has_native_dmg(iid) or item_has_native_shield(iid) or item_has_native_heal(iid)): pool.append(it)
+	if pool.is_empty(): return
+	hero["disc_cnt"] = int(hero.get("disc_cnt", 0)) + 1
+	var pick: Dictionary = pool[sim.rng.randi_range(0, pool.size() - 1)]
+	var inc: float = D.skill_val("skill_disciplined", dc_t, "v1")
+	var piid: String = _iid(pick)
+	if item_has_native_dmg(piid): pick["live_dmg"] = float(pick.get("live_dmg", 0.0)) + inc
+	if item_has_native_shield(piid): pick["live_shield"] = float(pick.get("live_shield", 0.0)) + inc
+	if item_has_native_heal(piid): pick["live_heal"] = float(pick.get("live_heal", 0.0)) + inc
+
+## 8 种团本附魔在技能触发时的结算；闪耀与璀璨由 rm_sim._trigger / 免疫检查处理。
+static func apply_enchant_on_trigger(sim: RefCounted, item: Dictionary, hero: Dictionary) -> void:
+	var e: String = str(item.get("enchant", ""))
+	if not D.ENCHANTS.has(e) or e == "shiny" or e == "radiant": return
+	var vals: Array = D.ENCHANTS[e].get("t_val", []) as Array
+	if vals.is_empty(): return
+	var val: float = float(vals[clampi(_tier(item), 0, vals.size() - 1)])
+	match e:
+		"fiery": boss_dot(sim, hero, "burn", int(roundf(val)))
+		"toxic": boss_dot(sim, hero, "poison", int(roundf(val)))
+		"shielded": sim.add_hero_shield(hero, val, item)
+		"restorative":
+			var low: Dictionary = _lowest(sim)
+			if low.is_empty(): return
+			var bh: float = D.tier_val(_iid(item), "heal", _tier(item), 0.0) + float(item.get("live_heal", 0.0))
+			if _is_heal_item(item) and bh > 0.0: sim.heal_hero(low, bh * 0.5, hero, item)
+			else: sim.heal_hero(low, val, hero, item)
+		"turbo":
+			for dir in ["LEFT", "RIGHT", "UP", "DOWN"]:
+				for a in sim.get_adjacent_items(item, dir): sim.haste_item(a, val, item)
+		"icy":
+			_freeze_slot(sim, false, true, val)
 
 ## 首领技能成长：实时伤害 = 基础 + 本次战斗累计 live_dmg；层数同理。
 static func boss_skill_dmg(sk: Dictionary, base: float) -> float:
@@ -518,12 +970,14 @@ static func execute_boss_response(sim: RefCounted, slot: Dictionary) -> void:
 			sim.boss["links_seen"] = int(sim._vert_links)
 			var pool: Array[Dictionary] = []
 			for it in sim.items:
-				if str(D.ITEMS[it.item_id].trigger_mode) != "PASSIVE" and not bool(sim.heroes[int(it.row)].downed): pool.append(it)
+				if str(D.ITEMS[it.item_id].trigger_mode) != "PASSIVE" and not bool(sim.heroes[int(it.row)].downed) and str(it.get("enchant", "")) != "radiant": pool.append(it)
 			var sec: float = float(slot.get("slow_sec", 2.5))
 			for i in 2:
 				if pool.is_empty(): break
 				var idx: int = sim.rng.randi_range(0, pool.size() - 1)
-				pool[idx]["slow_t"] = maxf(float(pool[idx].get("slow_t", 0.0)), sec); pool.remove_at(idx)
+				pool[idx]["slow_t"] = maxf(float(pool[idx].get("slow_t", 0.0)), sec)
+				on_item_disciplined(sim, sim.heroes[int(pool[idx].row)])
+				pool.remove_at(idx)
 			banner = "干扰脉冲！"
 	if banner != "":
 		sim.emit_fx({"kind": "big", "text": banner, "color": Color("#E11D48")})

@@ -69,9 +69,6 @@ func ai_rows() -> Array[int]:
 	return out
 
 func all_humans_ready() -> bool:
-	for s: Dictionary in seats:
-		if not bool(s.is_ai) and not bool(s.ready):
-			return false
 	return true
 
 func start_solo(full_control: bool, picked_row: int = 0) -> void:
@@ -143,23 +140,12 @@ func claim_seat(row: int) -> void:
 	elif mode == Mode.CLIENT:
 		_rpc_claim_seat.rpc_id(1, row)
 
-func set_ready(val: bool) -> void:
-	var row: int = my_row()
-	if row < 0:
-		return
-	if mode == Mode.HOST:
-		seats[row]["ready"] = val
-		broadcast_lobby()
-	elif mode == Mode.CLIENT:
-		_rpc_set_ready.rpc_id(1, val)
-
 func clear_ready() -> void:
 	if mode != Mode.HOST:
 		return
 	for s: Dictionary in seats:
 		if not bool(s.is_ai):
 			s["ready"] = false
-	broadcast_lobby()
 
 func send_action(action: Dictionary) -> void:
 	if mode == Mode.CLIENT:
@@ -203,15 +189,6 @@ func _rpc_report_name(player_name: String) -> void:
 func _rpc_claim_seat(row: int) -> void:
 	if mode == Mode.HOST:
 		_move_seat(multiplayer.get_remote_sender_id(), row)
-
-@rpc("any_peer", "call_remote", "reliable")
-func _rpc_set_ready(val: bool) -> void:
-	if mode != Mode.HOST:
-		return
-	var row: int = _row_of(multiplayer.get_remote_sender_id())
-	if row >= 0:
-		seats[row]["ready"] = val
-		broadcast_lobby()
 
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_action(action: Dictionary) -> void:

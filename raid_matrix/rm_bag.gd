@@ -4,11 +4,11 @@ extends RefCounted
 
 const D := preload("res://raid_matrix/rm_data.gd")
 
-static func make_item(uid: int, item_id: String, row: int, col: int, tier: int = 0, owner_row: int = -1, free: bool = false) -> Dictionary:
+static func make_item(uid: int, item_id: String, row: int, col: int, tier: int = 0, owner_row: int = -1, free: bool = false, enchant: String = "") -> Dictionary:
 	var def: Dictionary = D.ITEMS[item_id]
 	if owner_row < 0 and row >= 0:
 		owner_row = row
-	return {"uid": uid, "item_id": item_id, "row": row, "col": col, "size": int(def.size), "tier": tier, "condition": str(def.default_condition), "owner_row": owner_row, "free": free}
+	return {"uid": uid, "item_id": item_id, "row": row, "col": col, "size": int(def.size), "tier": tier, "condition": str(def.default_condition), "owner_row": owner_row, "free": free, "enchant": enchant}
 
 static func is_core(item_id: String) -> bool:
 	return bool(D.ITEMS[item_id].get("is_core", false))
@@ -18,6 +18,8 @@ static func can_merge(a: Dictionary, b: Dictionary) -> bool:
 
 static func merge_into(dst: Dictionary, src: Dictionary) -> void:
 	dst["tier"] = mini(int(dst.tier) + 1, D.Tier.DIAMOND)
+	if str(dst.get("enchant", "")) == "" and str(src.get("enchant", "")) != "":
+		dst["enchant"] = str(src.enchant)
 
 static func used_slots(items: Array[Dictionary]) -> int:
 	var total: int = 0

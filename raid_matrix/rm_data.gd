@@ -55,11 +55,32 @@ const GLOSSARY: Dictionary = {
 	"解冻免疫": "解冻后短时间内不会再次被冻结。",
 	"暴击": "按暴击率触发，造成更高的伤害并触发暴击效果。",
 	"软狂暴": "战斗超时后首领攻击力逐段提升，压力持续加大。",
+	"附魔": "每件技能最多附加 1 个团本附魔，仅限炽焰、剧毒、铁壁、圣愈、极速、寒霜、闪耀、璀璨 8 种，由对应附魔祭坛授予。",
+	"多重施法": "本次施法额外再执行 1 次主效果；仅由相邻技能触发条件或闪耀附魔赋予，仍受 0.15 秒节流限制。",
+	"弹药": "弹药技能每次触发消耗 1 发弹药，弹药耗尽后冷却就绪也不触发，需由上方充能或装填效果补充。",
+	"装填": "为弹药技能补充 1 发弹药；通常由上方相邻技能充能或专门的装填技能触发。",
+	"闪耀": "附魔之一：主动或条件技能额外多重施法 1 次（每场限 2 次），被动技能主数值 ×2。",
+	"璀璨": "附魔之一：仅该技能自身免疫冻结与减速。",
+	"个人天赋": "仅对持有角色个人生效的四阶被动；重复习得自动升阶，最高钻石阶。",
+}
+
+# ── 8 种团本核心附魔（每件技能最多 1 个，对应 8 座批准附魔祭坛）──────────────────
+const ENCHANTS: Dictionary = {
+	"fiery": {"id": "fiery", "name": "炽焰", "short": "炽", "altar": "熔岩巨釜", "color": Color("#EA580C"), "desc": "触发时额外附加 3/6/10/15 层灼烧。", "t_val": [3, 6, 10, 15]},
+	"toxic": {"id": "toxic", "name": "剧毒", "short": "毒", "altar": "瘴林河口", "color": Color("#16A34A"), "desc": "触发时额外附加 3/6/10/15 层剧毒。", "t_val": [3, 6, 10, 15]},
+	"shielded": {"id": "shielded", "name": "铁壁", "short": "壁", "altar": "守护神峡谷", "color": Color("#0284C7"), "desc": "触发时额外获得 20/35/55/80 护盾。", "t_val": [20, 35, 55, 80]},
+	"restorative": {"id": "restorative", "name": "圣愈", "short": "愈", "altar": "宁静清泉", "color": Color("#059669"), "desc": "治疗类技能治疗量 ×1.5；非治疗技能为生命最低队友回复 20/32/46/60 生命。", "t_val": [20, 32, 46, 60]},
+	"turbo": {"id": "turbo", "name": "极速", "short": "速", "altar": "西洛可草原", "color": Color("#D97706"), "desc": "触发后为上下左右相邻技能加速 1.0/1.15/1.3/1.5 秒，不触发自身。", "t_val": [1.0, 1.15, 1.3, 1.5]},
+	"icy": {"id": "icy", "name": "寒霜", "short": "霜", "altar": "耶塔里亚古墓", "color": Color("#0891B2"), "desc": "触发时冻结 1 个首领常规技能槽 1.2 秒。", "t_val": [1.2, 1.2, 1.2, 1.2]},
+	"shiny": {"id": "shiny", "name": "闪耀", "short": "耀", "altar": "奥术深渊", "color": Color("#EAB308"), "desc": "主动或条件技能额外多重施法 1 次（每场限 2 次）；被动技能主数值 ×2。", "t_val": [1, 1, 1, 1]},
+	"radiant": {"id": "radiant", "name": "璀璨", "short": "璀", "altar": "宇宙导体", "color": Color("#7C3AED"), "desc": "仅本技能自身免疫冻结与减速。", "t_val": [1, 1, 1, 1]},
 }
 
 # ── 3 幕解锁与商店品阶权重（4→6→8 居中扩格）──────────────────────────────────
 const ACT_UNLOCKED_COLS: Dictionary = {1: [2, 3, 4, 5], 2: [1, 2, 3, 4, 5, 6], 3: [0, 1, 2, 3, 4, 5, 6, 7]}
-const ACT_SHOP_TIERS: Dictionary = {1: [80, 20, 0, 0], 2: [25, 55, 20, 0], 3: [0, 30, 50, 20]}
+const ACT_SHOP_TIERS: Dictionary = {1: [82, 18, 0, 0], 2: [45, 40, 15, 0], 3: [15, 30, 40, 15]}
+const ACT_SKILL_TIERS: Dictionary = {1: [80, 20, 0, 0], 2: [40, 42, 18, 0], 3: [12, 28, 42, 18]}
+const ACT_MAX_TIER: Dictionary = {1: 1, 2: 2, 3: 3}
 const ARTIFACTS: Array[String] = ["item_relic_colossus_wall", "item_relic_godslayer_blades", "item_relic_astral_cannon", "item_relic_world_tree"]
 
 # ── 英雄表（仅引用 core id，不内嵌核心数值）────────────────────────────────────
@@ -122,85 +143,116 @@ const BOSSES: Array[Dictionary] = [
 		],
 	},
 	{
-		"id": "boss_charred_butcher", "name": "焦骨屠夫", "hp": 5800, "act": 1, "tier_kind": "elite", "rows": 2, "talents": ["bt_carapace"], "danger_cols": [],
+		"id": "boss_charred_butcher", "name": "焦骨屠夫", "hp": 4600, "act": 1, "tier_kind": "elite", "rows": 2, "talents": ["bt_carapace"], "danger_cols": [],
 		"skills": [
-			{"id": "butcher_chop", "name": "焦骨劈斩", "row": 0, "col": 1, "size": 2, "cooldown": 3.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 175, "vuln": 2},
-			{"id": "butcher_tar", "name": "焦油泼洒", "row": 0, "col": 3, "size": 2, "cooldown": 4.6, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "damage": 80, "burn": 6},
-			{"id": "butcher_howl", "name": "狂骨怒吼", "row": 0, "col": 5, "size": 2, "cooldown": 9.5, "cast_time": 3.0, "shield_break": 2, "is_ultimate": true, "target": "ALL_ALLIES", "damage": 210, "burn": 5},
-			{"id": "butcher_tar_core", "name": "焦油炉心", "row": 1, "col": 3, "size": 2, "cooldown": 4.5, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "SELF", "directions": ["UP"], "charge_up": 1.4, "boss_shield": 240},
+			{"id": "butcher_chop", "name": "焦骨劈斩", "row": 0, "col": 1, "size": 2, "cooldown": 3.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 140, "vuln": 2},
+			{"id": "butcher_tar", "name": "焦油泼洒", "row": 0, "col": 3, "size": 2, "cooldown": 4.6, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "damage": 65, "burn": 5},
+			{"id": "butcher_howl", "name": "狂骨怒吼", "row": 0, "col": 5, "size": 2, "cooldown": 9.5, "cast_time": 3.0, "shield_break": 2, "is_ultimate": true, "target": "ALL_ALLIES", "damage": 165, "burn": 5},
+			{"id": "butcher_tar_core", "name": "焦油炉心", "row": 1, "col": 3, "size": 2, "cooldown": 4.5, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "SELF", "directions": ["UP"], "charge_up": 1.4, "boss_shield": 150},
 		],
 	},
 	{
-		"id": "boss_corrupted_warden", "name": "腐化看守者", "hp": 8600, "act": 1, "tier_kind": "boss", "is_boss": true, "rows": 2, "talents": ["bt_toxic_skin"], "danger_cols": [],
-		"phase2": {"hp_pct": 0.5, "cleanse_pct": 0.5, "shield": 1200, "dmg_boost": 25, "banner": "二阶段 · 腐化狂潮！清除半数毒火并升起护盾"},
+		"id": "boss_corrupted_warden", "name": "腐化看守者", "hp": 7100, "act": 1, "tier_kind": "boss", "is_boss": true, "rows": 2, "talents": ["bt_toxic_skin"], "danger_cols": [],
+		"phase2": {"hp_pct": 0.5, "cleanse_pct": 0.5, "shield": 900, "dmg_boost": 18, "banner": "二阶段 · 腐化狂潮！清除半数毒火并升起护盾"},
 		"skills": [
-			{"id": "corrupted_claw", "name": "腐爪猛击", "row": 0, "col": 1, "size": 1, "cooldown": 2.8, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ROW_0_AND_1", "damage": 155, "burn": 6},
-			{"id": "poison_breath", "name": "毒雾喷吐", "row": 0, "col": 2, "size": 2, "cooldown": 4.5, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "damage": 85, "poison": 6},
-			{"id": "toxic_nova", "name": "剧毒新星", "row": 0, "col": 4, "size": 3, "cooldown": 9.5, "cast_time": 3.0, "shield_break": 2, "is_ultimate": true, "target": "ALL_ALLIES", "damage": 260, "poison": 7},
-			{"id": "warden_corrupted_gland", "name": "腐化腺体", "row": 1, "col": 2, "size": 2, "cooldown": 5.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "SELF", "directions": ["UP"], "charge_up": 1.5, "boss_regen": 45},
-			{"id": "warden_pain_purge", "name": "痛楚净化", "row": 1, "col": 4, "size": 2, "cooldown": 0.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "trigger_mode": "RESPONSE", "response_cond": "BOSS_DOT_GTE_50", "internal_cd": 6.5, "damage": 110},
+			{"id": "corrupted_claw", "name": "腐爪猛击", "row": 0, "col": 1, "size": 1, "cooldown": 2.8, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ROW_0_AND_1", "damage": 125, "burn": 4},
+			{"id": "poison_breath", "name": "毒雾喷吐", "row": 0, "col": 2, "size": 2, "cooldown": 4.5, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "damage": 68, "poison": 5},
+			{"id": "toxic_nova", "name": "剧毒新星", "row": 0, "col": 4, "size": 3, "cooldown": 9.5, "cast_time": 3.0, "shield_break": 2, "is_ultimate": true, "target": "ALL_ALLIES", "damage": 200, "poison": 5},
+			{"id": "warden_corrupted_gland", "name": "腐化腺体", "row": 1, "col": 2, "size": 2, "cooldown": 5.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "SELF", "directions": ["UP"], "charge_up": 1.5, "boss_regen": 22},
+			{"id": "warden_pain_purge", "name": "痛楚净化", "row": 1, "col": 4, "size": 2, "cooldown": 0.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "trigger_mode": "RESPONSE", "response_cond": "BOSS_DOT_GTE_50", "internal_cd": 6.5, "damage": 85},
 		],
 	},
 	{
-		"id": "boss_frost_sentry", "name": "霜刃巡卫", "hp": 10500, "act": 2, "tier_kind": "normal", "rows": 1, "talents": [], "danger_cols": [],
+		"id": "boss_frost_sentry", "name": "霜刃巡卫", "hp": 9500, "act": 2, "tier_kind": "normal", "rows": 1, "talents": [], "danger_cols": [],
 		"skills": [
-			{"id": "sentry_thrust", "name": "霜刃突刺", "row": 0, "col": 1, "size": 2, "cooldown": 3.2, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 185, "freeze": 2.0, "freeze_items": 1},
+			{"id": "sentry_thrust", "name": "霜刃突刺", "row": 0, "col": 1, "size": 2, "cooldown": 3.2, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 165, "freeze": 2.0, "freeze_items": 1},
 			{"id": "sentry_sweep", "name": "横扫寒锋", "row": 0, "col": 3, "size": 2, "cooldown": 5.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ROW_0_AND_1", "damage": 145, "vuln": 2},
 			{"id": "sentry_chill", "name": "凛风侵袭", "row": 0, "col": 5, "size": 2, "cooldown": 6.8, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "damage": 85, "burn": 4},
 		],
 	},
 	{
-		"id": "boss_twin_frostflame", "name": "双生寒焰卫士", "hp": 14500, "act": 2, "tier_kind": "elite", "rows": 2, "talents": ["bt_carapace", "bt_frost_heart"], "danger_cols": [],
+		"id": "boss_twin_frostflame", "name": "双生寒焰卫士", "hp": 13000, "act": 2, "tier_kind": "elite", "rows": 2, "talents": ["bt_carapace", "bt_frost_heart"], "danger_cols": [],
 		"skills": [
-			{"id": "twin_scorch", "name": "双生灼烧", "row": 0, "col": 1, "size": 2, "cooldown": 3.3, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 200, "burn": 7},
+			{"id": "twin_scorch", "name": "双生灼烧", "row": 0, "col": 1, "size": 2, "cooldown": 3.3, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 175, "burn": 7},
 			{"id": "twin_backfreeze", "name": "霜焰反噬", "row": 0, "col": 3, "size": 1, "cooldown": 5.4, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ROW_3", "damage": 150, "freeze": 2.5, "freeze_items": 1},
-			{"id": "twin_surge", "name": "寒焰涌动", "row": 0, "col": 4, "size": 3, "cooldown": 10.0, "cast_time": 3.0, "shield_break": 2, "is_ultimate": true, "target": "ALL_ALLIES", "damage": 265, "burn": 6},
-			{"id": "twin_resonance_furnace", "name": "寒焰共鸣炉", "row": 1, "col": 1, "size": 2, "cooldown": 5.2, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "SELF", "directions": ["UP"], "haste_up": 2.5, "boss_shield": 450},
+			{"id": "twin_surge", "name": "寒焰涌动", "row": 0, "col": 4, "size": 3, "cooldown": 10.0, "cast_time": 3.0, "shield_break": 2, "is_ultimate": true, "target": "ALL_ALLIES", "damage": 225, "burn": 6},
+			{"id": "twin_resonance_furnace", "name": "寒焰共鸣炉", "row": 1, "col": 1, "size": 2, "cooldown": 5.2, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "SELF", "directions": ["UP"], "haste_up": 2.5, "boss_shield": 320},
 			{"id": "twin_shield_breaker", "name": "碎盾重锤", "row": 1, "col": 4, "size": 2, "cooldown": 0.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "trigger_mode": "RESPONSE", "response_cond": "HERO_SHIELD_GTE_1000", "internal_cd": 7.0},
 		],
 	},
 	{
-		"id": "boss_frostflame_baal", "name": "熔霜巨像·巴尔", "hp": 22000, "act": 2, "tier_kind": "boss", "is_boss": true, "rows": 2, "talents": ["bt_shield_crusher", "bt_adapt"], "danger_cols": [3],
-		"phase2": {"hp_pct": 0.5, "cleanse_pct": 0.5, "shield": 2800, "dmg_boost": 45, "danger_cols": [1, 4], "banner": "二阶段 · 熔霜过载！危险列切换为 C2 / C5"},
+		"id": "boss_frostflame_baal", "name": "熔霜巨像·巴尔", "hp": 15500, "act": 2, "tier_kind": "boss", "is_boss": true, "rows": 2, "talents": ["bt_shield_crusher", "bt_adapt"], "danger_cols": [3],
+		"phase2": {"hp_pct": 0.5, "cleanse_pct": 0.5, "shield": 1400, "dmg_boost": 30, "danger_cols": [1, 4], "banner": "二阶段 · 熔霜过载！危险列切换为 C2 / C5"},
 		"skills": [
-			{"id": "lava_cleave", "name": "熔岩顺劈", "row": 0, "col": 0, "size": 2, "cooldown": 3.5, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ROW_0_AND_1", "damage": 175, "burn": 6},
-			{"id": "armor_break", "name": "破甲死刑", "row": 0, "col": 2, "size": 1, "cooldown": 4.9, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 200, "vuln": 2, "execute_vuln": 4, "execute_damage": 400},
+			{"id": "lava_cleave", "name": "熔岩顺劈", "row": 0, "col": 0, "size": 2, "cooldown": 3.5, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ROW_0_AND_1", "damage": 145, "burn": 5},
+			{"id": "armor_break", "name": "破甲死刑", "row": 0, "col": 2, "size": 1, "cooldown": 4.9, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 160, "vuln": 2, "execute_vuln": 4, "execute_damage": 280},
 			{"id": "winter_ray", "name": "凛冬射线", "row": 0, "col": 3, "size": 1, "cooldown": 6.8, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "COLUMN_3", "freeze": 3.2},
-			{"id": "frostflame_annihilation", "name": "熔霜湮灭", "row": 0, "col": 5, "size": 3, "cooldown": 10.8, "cast_time": 3.0, "shield_break": 2, "is_ultimate": true, "target": "ALL_ALLIES", "damage": 330, "poison": 6},
-			{"id": "baal_furnace_core", "name": "熔炉核心", "row": 1, "col": 0, "size": 2, "cooldown": 5.5, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "SELF", "directions": ["UP"], "charge_up": 1.6, "boss_shield": 600},
+			{"id": "frostflame_annihilation", "name": "熔霜湮灭", "row": 0, "col": 5, "size": 3, "cooldown": 10.8, "cast_time": 3.0, "shield_break": 2, "is_ultimate": true, "target": "ALL_ALLIES", "damage": 255, "poison": 5},
+			{"id": "baal_furnace_core", "name": "熔炉核心", "row": 1, "col": 0, "size": 2, "cooldown": 5.5, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "SELF", "directions": ["UP"], "charge_up": 1.6, "boss_shield": 360},
 			{"id": "baal_shield_breaker", "name": "碎盾重锤", "row": 1, "col": 2, "size": 2, "cooldown": 0.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "trigger_mode": "RESPONSE", "response_cond": "HERO_SHIELD_GTE_1000", "internal_cd": 6.5},
-			{"id": "baal_pain_purge", "name": "痛楚净化", "row": 1, "col": 5, "size": 2, "cooldown": 0.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "trigger_mode": "RESPONSE", "response_cond": "BOSS_DOT_GTE_50", "internal_cd": 6.5, "damage": 165},
+			{"id": "baal_pain_purge", "name": "痛楚净化", "row": 1, "col": 5, "size": 2, "cooldown": 0.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "trigger_mode": "RESPONSE", "response_cond": "BOSS_DOT_GTE_50", "internal_cd": 6.5, "damage": 125},
 		],
 	},
 	{
-		"id": "boss_void_stalker", "name": "虚空掠食者", "hp": 24000, "act": 3, "tier_kind": "normal", "rows": 1, "talents": ["bt_adapt"], "danger_cols": [],
+		"id": "boss_void_stalker", "name": "虚空掠食者", "hp": 21000, "act": 3, "tier_kind": "normal", "rows": 1, "talents": ["bt_adapt"], "danger_cols": [],
 		"skills": [
-			{"id": "stalker_bite", "name": "虚空噬咬", "row": 0, "col": 1, "size": 2, "cooldown": 3.2, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 250, "vuln": 2},
+			{"id": "stalker_bite", "name": "虚空噬咬", "row": 0, "col": 1, "size": 2, "cooldown": 3.2, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 215, "vuln": 2},
 			{"id": "stalker_spore", "name": "孢子毒雾", "row": 0, "col": 3, "size": 2, "cooldown": 5.2, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "damage": 120, "poison": 6},
-			{"id": "stalker_lash", "name": "触须鞭笞", "row": 0, "col": 5, "size": 2, "cooldown": 6.8, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ROW_0_AND_1", "damage": 215, "burn": 5},
+			{"id": "stalker_lash", "name": "触须鞭笞", "row": 0, "col": 5, "size": 2, "cooldown": 6.8, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ROW_0_AND_1", "damage": 185, "burn": 5},
 		],
 	},
 	{
-		"id": "boss_void_sentinel", "name": "虚空守门者", "hp": 32000, "act": 3, "tier_kind": "elite", "rows": 2, "talents": ["bt_carapace", "bt_void_veil"], "danger_cols": [2],
+		"id": "boss_void_sentinel", "name": "虚空守门者", "hp": 26500, "act": 3, "tier_kind": "elite", "rows": 2, "talents": ["bt_carapace", "bt_void_veil"], "danger_cols": [2],
 		"skills": [
-			{"id": "void_strike", "name": "虚空打击", "row": 0, "col": 0, "size": 2, "cooldown": 3.2, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 280, "vuln": 2},
+			{"id": "void_strike", "name": "虚空打击", "row": 0, "col": 0, "size": 2, "cooldown": 3.2, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 235, "vuln": 2},
 			{"id": "void_lock_c3", "name": "虚空禁锢", "row": 0, "col": 2, "size": 1, "cooldown": 6.2, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "COLUMN_2", "freeze": 3.2},
-			{"id": "void_pulse", "name": "虚空脉冲", "row": 0, "col": 4, "size": 3, "cooldown": 10.5, "cast_time": 3.0, "shield_break": 2, "is_ultimate": true, "target": "ALL_ALLIES", "damage": 360, "poison": 7},
-			{"id": "sentinel_void_pillar", "name": "虚空能量柱", "row": 1, "col": 0, "size": 2, "cooldown": 5.8, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "SELF", "directions": ["UP"], "charge_up": 1.8, "boss_shield": 950},
+			{"id": "void_pulse", "name": "虚空脉冲", "row": 0, "col": 4, "size": 3, "cooldown": 10.5, "cast_time": 3.0, "shield_break": 2, "is_ultimate": true, "target": "ALL_ALLIES", "damage": 295, "poison": 7},
+			{"id": "sentinel_void_pillar", "name": "虚空能量柱", "row": 1, "col": 0, "size": 2, "cooldown": 5.8, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "SELF", "directions": ["UP"], "charge_up": 1.8, "boss_shield": 600},
 			{"id": "sentinel_jam_pulse", "name": "干扰脉冲", "row": 1, "col": 4, "size": 2, "cooldown": 0.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "trigger_mode": "RESPONSE", "response_cond": "PLAYER_LINKS_10", "internal_cd": 5.5, "damage": 130, "slow_sec": 2.5},
 		],
 	},
 	{
-		"id": "boss_void_weaver", "name": "虚空织网者·萨拉", "hp": 31500, "act": 3, "tier_kind": "boss", "is_boss": true, "rows": 2, "talents": ["bt_carapace", "bt_void_veil", "bt_adapt"], "danger_cols": [2, 5],
-		"phase2": {"hp_pct": 0.5, "cleanse_pct": 0.5, "shield": 3000, "dmg_boost": 40, "danger_cols": [1, 3, 6], "banner": "二阶段 · 织网终焉！清除半数毒火，危险列切换 C2/C4/C7"},
+		"id": "boss_void_weaver", "name": "虚空织网者·萨拉", "hp": 24500, "act": 3, "tier_kind": "boss", "is_boss": true, "rows": 2, "talents": ["bt_carapace", "bt_void_veil", "bt_adapt"], "danger_cols": [2, 5],
+		"phase2": {"hp_pct": 0.5, "cleanse_pct": 0.5, "shield": 2000, "dmg_boost": 28, "danger_cols": [1, 3, 6], "banner": "二阶段 · 织网终焉！清除半数毒火，危险列切换 C2/C4/C7"},
 		"skills": [
-			{"id": "void_rend", "name": "虚空撕裂", "row": 0, "col": 0, "size": 2, "cooldown": 3.8, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 240, "vuln": 2, "execute_vuln": 4, "execute_damage": 360},
+			{"id": "void_rend", "name": "虚空撕裂", "row": 0, "col": 0, "size": 2, "cooldown": 3.8, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 175, "vuln": 2, "execute_vuln": 4, "execute_damage": 235},
 			{"id": "dim_lock", "name": "次元封锁", "row": 0, "col": 2, "size": 1, "cooldown": 6.8, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "COLUMN_2_AND_5", "freeze": 3.2},
-			{"id": "shadow_miasma", "name": "暗影瘴气", "row": 0, "col": 3, "size": 2, "cooldown": 5.4, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "damage": 120, "poison": 5, "burn": 5},
-			{"id": "void_collapse", "name": "虚空坍缩", "row": 0, "col": 5, "size": 3, "cooldown": 11.5, "cast_time": 3.2, "shield_break": 3, "is_ultimate": true, "target": "ALL_ALLIES", "damage": 340, "clear_shield": true, "vuln": 4},
-			{"id": "weaver_void_core", "name": "虚空织核", "row": 1, "col": 0, "size": 2, "cooldown": 6.2, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "SELF", "directions": ["UP"], "charge_up": 1.2, "haste_up": 2.0, "boss_shield": 850},
-			{"id": "weaver_pain_purge", "name": "痛楚净化", "row": 1, "col": 2, "size": 2, "cooldown": 0.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "trigger_mode": "RESPONSE", "response_cond": "BOSS_DOT_GTE_50", "internal_cd": 7.5, "damage": 150},
+			{"id": "shadow_miasma", "name": "暗影瘴气", "row": 0, "col": 3, "size": 2, "cooldown": 5.4, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "damage": 95, "poison": 5, "burn": 5},
+			{"id": "void_collapse", "name": "虚空坍缩", "row": 0, "col": 5, "size": 3, "cooldown": 11.5, "cast_time": 3.2, "shield_break": 3, "is_ultimate": true, "target": "ALL_ALLIES", "damage": 215, "clear_shield": true, "vuln": 2},
+			{"id": "weaver_void_core", "name": "虚空织核", "row": 1, "col": 0, "size": 2, "cooldown": 6.2, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "SELF", "directions": ["UP"], "charge_up": 1.2, "haste_up": 2.0, "boss_shield": 550},
+			{"id": "weaver_pain_purge", "name": "痛楚净化", "row": 1, "col": 2, "size": 2, "cooldown": 0.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "trigger_mode": "RESPONSE", "response_cond": "BOSS_DOT_GTE_50", "internal_cd": 7.5, "damage": 115},
 			{"id": "weaver_shield_breaker", "name": "碎盾重锤", "row": 1, "col": 5, "size": 2, "cooldown": 0.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "trigger_mode": "RESPONSE", "response_cond": "HERO_SHIELD_GTE_1000", "internal_cd": 7.5},
+		],
+	},
+	# ── 3 个 2×8 精英（索引 9..11，上排主攻/大招 + 下排驱动与响应）──────────────────
+	{
+		"id": "boss_octo_captain", "name": "狂刃船长·达维", "hp": 13500, "act": 2, "tier_kind": "elite", "rows": 2, "talents": ["bt_carapace"], "danger_cols": [],
+		"skills": [
+			{"id": "octo_slash", "name": "狂刃连斩", "row": 0, "col": 0, "size": 2, "cooldown": 3.2, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 170, "vuln": 1},
+			{"id": "octo_flurry", "name": "八臂乱刃", "row": 0, "col": 2, "size": 1, "cooldown": 4.8, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "damage": 110, "vuln": 1},
+			{"id": "octo_ultimate", "name": "血潮狂刃", "row": 0, "col": 4, "size": 2, "cooldown": 9.6, "cast_time": 3.0, "shield_break": 2, "is_ultimate": true, "target": "ALL_ALLIES", "damage": 225, "vuln": 2},
+			{"id": "octo_crit_furnace", "name": "暴击充能炉", "row": 1, "col": 1, "size": 2, "cooldown": 5.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "SELF", "directions": ["UP"], "charge_up": 1.6, "haste_up": 2.0, "boss_shield": 320},
+			{"id": "octo_jam_pulse", "name": "干扰脉冲", "row": 1, "col": 4, "size": 2, "cooldown": 0.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "trigger_mode": "RESPONSE", "response_cond": "PLAYER_LINKS_10", "internal_cd": 6.0, "damage": 105, "slow_sec": 2.5},
+		],
+	},
+	{
+		"id": "boss_barnacle_tycoon", "name": "深渊甲壳·藤壶领主", "hp": 13800, "act": 2, "tier_kind": "elite", "rows": 2, "talents": ["bt_carapace"], "danger_cols": [],
+		"skills": [
+			{"id": "barnacle_claw", "name": "甲壳重钳", "row": 0, "col": 0, "size": 2, "cooldown": 3.4, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 185, "vuln": 2},
+			{"id": "barnacle_bash", "name": "深渊震荡", "row": 0, "col": 2, "size": 1, "cooldown": 5.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ROW_0_AND_1", "damage": 140, "vuln": 1},
+			{"id": "barnacle_ultimate", "name": "万钧巨钳", "row": 0, "col": 4, "size": 2, "cooldown": 10.0, "cast_time": 3.0, "shield_break": 2, "is_ultimate": true, "target": "ALL_ALLIES", "damage": 255, "vuln": 2},
+			{"id": "barnacle_bulwark", "name": "产盾壁垒", "row": 1, "col": 0, "size": 2, "cooldown": 5.4, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "SELF", "directions": ["UP"], "charge_up": 1.2, "boss_shield": 350},
+			{"id": "barnacle_crusher", "name": "碎盾重锤", "row": 1, "col": 4, "size": 2, "cooldown": 0.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "trigger_mode": "RESPONSE", "response_cond": "HERO_SHIELD_GTE_1000", "internal_cd": 6.5},
+		],
+	},
+	{
+		"id": "boss_infernal_lord", "name": "炼狱炎魔·阿兹", "hp": 27000, "act": 3, "tier_kind": "elite", "rows": 2, "talents": ["bt_toxic_skin"], "danger_cols": [3],
+		"skills": [
+			{"id": "infernal_claw", "name": "炎魔利爪", "row": 0, "col": 0, "size": 2, "cooldown": 3.6, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "HATE_TARGET", "damage": 225, "burn": 6},
+			{"id": "infernal_tar", "name": "焦油喷涌", "row": 0, "col": 2, "size": 1, "cooldown": 5.2, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "damage": 150, "burn": 7},
+			{"id": "infernal_ultimate", "name": "炼狱浩劫", "row": 0, "col": 4, "size": 3, "cooldown": 11.0, "cast_time": 3.1, "shield_break": 3, "is_ultimate": true, "target": "ALL_ALLIES", "damage": 295, "burn": 6},
+			{"id": "infernal_core", "name": "熔岩炉心", "row": 1, "col": 0, "size": 2, "cooldown": 6.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "SELF", "directions": ["UP"], "charge_up": 1.8, "boss_shield": 480},
+			{"id": "infernal_purge", "name": "痛楚净化", "row": 1, "col": 4, "size": 2, "cooldown": 0.0, "cast_time": 0.0, "shield_break": 0, "is_ultimate": false, "target": "ALL_ALLIES", "trigger_mode": "RESPONSE", "response_cond": "BOSS_DOT_GTE_50", "internal_cd": 7.0, "damage": 150},
 		],
 	},
 ]
@@ -239,62 +291,345 @@ const CAMPAIGN: Array[Dictionary] = [
 	{"act": 3, "step": 9, "label": "3-9 首领", "type": "battle", "kind": "boss", "boss_idx": 8, "gold": 0, "xp": 4, "final_boss": true},
 ]
 
-# ── 10 个个人天赋（百分比为小数）───────────────────────────────────────────────
+# ── 54 个 4 阶个人天赋（30 通用 + 24 职业专属，全部个人生效；tag / role / starting_tier / t_v1 / t_v2；百分比为小数）──
 const SKILLS: Dictionary = {
+	# 原有 10 个（起始银阶，单值字段仅作银阶兼容参考）
 	"skill_resonance_amp": {
-		"id": "skill_resonance_amp", "name": "共鸣增幅", "desc": "本角色发出的跨行充能额外 +0.3 秒。",
-		"charge_bonus": 0.30,
+		"id": "skill_resonance_amp", "name": "共鸣增幅", "tag": "TEMPO", "role": "", "starting_tier": 1,
+		"desc": "本角色发出的跨行充能额外 +0.3 秒。", "fmt": "本角色发出的跨行充能额外 +{x1} 秒。",
+		"t_v1": [0.20, 0.30, 0.40, 0.50], "charge_bonus": 0.30,
 	},
 	"skill_breaker_pro": {
-		"id": "skill_breaker_pro", "name": "破招专家", "desc": "本角色打断首领大招时，对首领造成 8％ 最大生命伤害，并自身全部技能充能 1.5 秒。",
-		"boss_dmg_pct": 0.08, "self_charge": 1.5,
+		"id": "skill_breaker_pro", "name": "破招专家", "tag": "TEMPO", "role": "", "starting_tier": 2,
+		"desc": "本角色打断首领大招时，对首领造成 9％ 最大生命伤害，并自身全部技能充能 1.6 秒。",
+		"fmt": "本角色打断首领大招时，对首领造成 {p1}％ 最大生命伤害，并自身全部技能充能 {x2} 秒。",
+		"t_v1": [0.05, 0.07, 0.09, 0.12], "t_v2": [1.0, 1.3, 1.6, 2.0], "boss_dmg_pct": 0.07, "self_charge": 1.3,
 	},
 	"skill_first_aid": {
-		"id": "skill_first_aid", "name": "急救绷带", "desc": "本角色首次生命低于 35％ 时，立刻获得 220 护盾并驱散 2 层毒烧。",
-		"hp_pct": 0.35, "shield": 220, "cleanse": 2,
+		"id": "skill_first_aid", "name": "急救绷带", "tag": "DEFENSE", "role": "", "starting_tier": 1,
+		"desc": "本角色首次生命低于 35％ 时，立刻获得 240 护盾并驱散 2 层毒烧。",
+		"fmt": "本角色首次生命低于 35％ 时，立刻获得 {n1} 护盾并驱散 {n2} 层毒烧。",
+		"t_v1": [160, 240, 340, 460], "t_v2": [2, 2, 3, 4], "hp_pct": 0.35, "shield": 240, "cleanse": 2,
 	},
 	"skill_swift_start": {
-		"id": "skill_swift_start", "name": "迅捷开局", "desc": "开战前 4.5 秒，本角色所有技能获得加速。",
-		"duration": 4.5,
+		"id": "skill_swift_start", "name": "迅捷开局", "tag": "TEMPO", "role": "", "starting_tier": 1,
+		"desc": "开战前 4.0 秒，本角色所有技能获得加速。", "fmt": "开战前 {x1} 秒，本角色所有技能获得加速。",
+		"t_v1": [3.0, 4.0, 5.0, 6.0], "duration": 4.0,
 	},
 	"skill_thorn_aura": {
-		"id": "skill_thorn_aura", "name": "荆棘护体", "desc": "本角色获得护盾时，对首领造成护盾值 20％ 的伤害。",
-		"shield_dmg_pct": 0.20,
+		"id": "skill_thorn_aura", "name": "荆棘护体", "tag": "DEFENSE", "role": "", "starting_tier": 1,
+		"desc": "本角色获得护盾时，对首领造成护盾值 18％ 的伤害。", "fmt": "本角色获得护盾时，对首领造成护盾值 {p1}％ 的伤害。",
+		"t_v1": [0.12, 0.18, 0.25, 0.35], "shield_dmg_pct": 0.18,
 	},
 	"skill_venom_fire": {
-		"id": "skill_venom_fire", "name": "毒火精通", "desc": "本角色造成的灼烧与剧毒伤害额外 +35％。",
-		"dot_pct": 0.35,
+		"id": "skill_venom_fire", "name": "毒火精通", "tag": "OFFENSE", "role": "", "starting_tier": 1,
+		"desc": "本角色造成的灼烧与剧毒伤害额外 +35％。", "fmt": "本角色造成的灼烧与剧毒伤害额外 +{p1}％。",
+		"t_v1": [0.20, 0.35, 0.50, 0.65], "dot_pct": 0.35,
 	},
 	"skill_link_charge": {
-		"id": "skill_link_charge", "name": "连携专家", "desc": "本角色每触发 4 次跨行联动，为自身随机 1 个冷却中技能充能 1.2 秒。",
-		"trigger_count": 4, "charge": 1.2,
+		"id": "skill_link_charge", "name": "连携专家", "tag": "TEMPO", "role": "", "starting_tier": 3,
+		"desc": "本角色每触发 4 次跨行联动，为自身随机 1 个冷却中技能充能 1.8 秒。",
+		"fmt": "本角色每触发 4 次跨行联动，为自身随机 1 个冷却中技能充能 {x1} 秒。",
+		"t_v1": [0.8, 1.1, 1.4, 1.8], "trigger_count": 4, "charge": 1.1,
 	},
 	"skill_iron_faith": {
-		"id": "skill_iron_faith", "name": "铁壁信念", "desc": "本角色受到的直接伤害 -15％，每承受 3 次攻击为自身回复 55 生命。",
-		"dmg_red": 0.15, "hit_count": 3, "heal": 55,
+		"id": "skill_iron_faith", "name": "铁壁信念", "tag": "DEFENSE", "role": "", "starting_tier": 1,
+		"desc": "本角色受到的直接伤害 -15％，每承受 3 次攻击为自身回复 65 生命。",
+		"fmt": "本角色受到的直接伤害 -{p1}％，每承受 3 次攻击为自身回复 {n2} 生命。",
+		"t_v1": [0.10, 0.15, 0.20, 0.25], "t_v2": [40, 65, 95, 130], "dmg_red": 0.15, "hit_count": 3, "heal": 65,
 	},
 	"skill_crit_master": {
-		"id": "skill_crit_master", "name": "致命直觉", "desc": "本角色所有技能暴击率 +12％，暴击倍率提升至 1.75 倍。",
-		"crit_add": 0.12, "crit_mult": 1.75,
+		"id": "skill_crit_master", "name": "致命直觉", "tag": "OFFENSE", "role": "", "starting_tier": 2,
+		"desc": "本角色所有技能暴击率 +14％，暴击倍率提升至 1.85 倍。",
+		"fmt": "本角色所有技能暴击率 +{p1}％，暴击倍率提升至 {x2} 倍。",
+		"t_v1": [0.06, 0.10, 0.14, 0.18], "t_v2": [1.60, 1.70, 1.85, 2.00], "crit_add": 0.10, "crit_mult": 1.70,
 	},
 	"skill_fast_hands": {
-		"id": "skill_fast_hands", "name": "疾速运转", "desc": "本角色所有主动技能冷却时间永久 -10％。",
-		"cd_red": 0.10,
+		"id": "skill_fast_hands", "name": "疾速运转", "tag": "TEMPO", "role": "", "starting_tier": 2,
+		"desc": "本角色所有主动技能冷却时间永久 -14％。", "fmt": "本角色所有主动技能冷却时间永久 -{p1}％。",
+		"t_v1": [0.06, 0.10, 0.14, 0.18], "cd_red": 0.10,
+	},
+	# 新增 8 个源自 4 阶技能实证库的个人天赋（起始铜阶）
+	"skill_steel_honing": {
+		"id": "skill_steel_honing", "name": "钢铁磨砺", "tag": "OFFENSE", "role": "", "starting_tier": 0,
+		"desc": "本角色武器技能触发时，其相邻技能本场暴击率 +3％（上限 3 次）。",
+		"fmt": "本角色武器技能触发时，其相邻技能本场暴击率 +{p1}％（上限 3 次）。",
+		"t_v1": [0.03, 0.06, 0.09, 0.12], "max_stacks": 3,
+	},
+	"skill_snowstorm": {
+		"id": "skill_snowstorm", "name": "雪暴追击", "tag": "OFFENSE", "role": "", "starting_tier": 0,
+		"desc": "冻结首领技能生效时，本角色随机 1 件武器本场伤害 +12（上限 3 次）。",
+		"fmt": "冻结首领技能生效时，本角色随机 1 件武器本场伤害 +{n1}（上限 3 次）。",
+		"t_v1": [12, 24, 36, 48], "max_stacks": 3,
+	},
+	"skill_toxin_amp": {
+		"id": "skill_toxin_amp", "name": "毒素增效", "tag": "OFFENSE", "role": "", "starting_tier": 0,
+		"desc": "本角色附加剧毒额外 +1 层（上限 4 次）。", "fmt": "本角色附加剧毒额外 +{n1} 层（上限 4 次）。",
+		"t_v1": [1, 2, 3, 4], "max_stacks": 4,
+	},
+	"skill_keen_eye": {
+		"id": "skill_keen_eye", "name": "敏锐眼光", "tag": "OFFENSE", "role": "", "starting_tier": 0,
+		"desc": "本角色所有技能暴击率 +4％。", "fmt": "本角色所有技能暴击率 +{p1}％。",
+		"t_v1": [0.04, 0.08, 0.12, 0.16], "crit_add": 0.04,
+	},
+	"skill_hard_shell": {
+		"id": "skill_hard_shell", "name": "硬壳护佑", "tag": "DEFENSE", "role": "", "starting_tier": 0,
+		"desc": "本角色首次生命不高于 50％ 时，获得最大生命 20％ 的护盾（每场 1 次）。",
+		"fmt": "本角色首次生命不高于 50％ 时，获得最大生命 {p1}％ 的护盾（每场 1 次）。",
+		"t_v1": [0.20, 0.30, 0.40, 0.50], "hp_pct": 0.50,
+	},
+	"skill_defense_grid": {
+		"id": "skill_defense_grid", "name": "防御网格", "tag": "DEFENSE", "role": "", "starting_tier": 0,
+		"desc": "每场首个技能触发后，本角色获得最大生命 10％ 的护盾。",
+		"fmt": "每场首个技能触发后，本角色获得最大生命 {p1}％ 的护盾。",
+		"t_v1": [0.10, 0.15, 0.20, 0.25],
+	},
+	"skill_herbal_tonic": {
+		"id": "skill_herbal_tonic", "name": "草药补剂", "tag": "DEFENSE", "role": "", "starting_tier": 0,
+		"desc": "开战自身获得 2 层再生。", "fmt": "开战自身获得 {n1} 层再生。",
+		"t_v1": [2, 4, 6, 8],
+	},
+	"skill_disciplined": {
+		"id": "skill_disciplined", "name": "逆境磨炼", "tag": "TEMPO", "role": "", "starting_tier": 0,
+		"desc": "本角色技能被减速或冻结时，随机 1 件技能本场伤害、护盾、治疗 +15（上限 3 次）。",
+		"fmt": "本角色技能被减速或冻结时，随机 1 件技能本场伤害、护盾、治疗 +{n1}（上限 3 次）。",
+		"t_v1": [15, 30, 45, 60], "max_stacks": 3,
+	},
+	# ── 新增 12 个通用天赋：补齐 30 通用 = 10 攻伐 + 10 壁垒 + 10 节律 ──
+	"skill_ember_mastery": {
+		"id": "skill_ember_mastery", "name": "炽焰强化", "tag": "OFFENSE", "role": "", "starting_tier": 0, "max_stacks": 4,
+		"desc": "本角色附加灼烧额外 +1 层（上限 4 次）。", "fmt": "本角色附加灼烧额外 +{n1} 层（上限 4 次）。",
+		"t_v1": [1, 2, 3, 4],
+	},
+	"skill_armor_pierce": {
+		"id": "skill_armor_pierce", "name": "破甲连击", "tag": "OFFENSE", "role": "", "starting_tier": 0,
+		"desc": "首领处于暴露时，本角色造成的直接伤害 +12％。", "fmt": "首领处于暴露时，本角色造成的直接伤害 +{p1}％。",
+		"t_v1": [0.12, 0.18, 0.25, 0.35],
+	},
+	"skill_opening_salvo": {
+		"id": "skill_opening_salvo", "name": "先发制人", "tag": "OFFENSE", "role": "", "starting_tier": 1,
+		"desc": "每场首个武器或法术技能触发时，额外对首领造成 160 伤害。", "fmt": "每场首个武器或法术技能触发时，额外对首领造成 {n1} 伤害。",
+		"t_v1": [100, 160, 240, 340],
+	},
+	"skill_execute_instinct": {
+		"id": "skill_execute_instinct", "name": "斩杀本能", "tag": "OFFENSE", "role": "", "starting_tier": 2,
+		"desc": "首领生命低于 40％ 时，本角色直接伤害 +30％。", "fmt": "首领生命低于 40％ 时，本角色直接伤害 +{p1}％。",
+		"t_v1": [0.15, 0.22, 0.30, 0.40],
+	},
+	"skill_vital_surge": {
+		"id": "skill_vital_surge", "name": "生命涌动", "tag": "DEFENSE", "role": "", "starting_tier": 0,
+		"desc": "开战时自身立刻获得 60 护盾。", "fmt": "开战时自身立刻获得 {n1} 护盾。",
+		"t_v1": [60, 100, 150, 220],
+	},
+	"skill_cleanse_ward": {
+		"id": "skill_cleanse_ward", "name": "净化庇佑", "tag": "DEFENSE", "role": "", "starting_tier": 0, "max_stacks": 5,
+		"desc": "本角色每次被驱散或受治疗时，获得 20 护盾（每场限 5 次）。", "fmt": "本角色每次被驱散或受治疗时，获得 {n1} 护盾（每场限 5 次）。",
+		"t_v1": [20, 32, 48, 68],
+	},
+	"skill_second_wind": {
+		"id": "skill_second_wind", "name": "绝境复苏", "tag": "DEFENSE", "role": "", "starting_tier": 1, "hp_pct": 0.50,
+		"desc": "本角色首次生命低于 50％ 时，自身获得 6 层再生。", "fmt": "本角色首次生命低于 50％ 时，自身获得 {n1} 层再生。",
+		"t_v1": [4, 6, 9, 12],
+	},
+	"skill_team_bulwark": {
+		"id": "skill_team_bulwark", "name": "同舟共济", "tag": "DEFENSE", "role": "", "starting_tier": 2,
+		"desc": "开战时全队获得 120 护盾。", "fmt": "开战时全队获得 {n1} 护盾。",
+		"t_v1": [50, 80, 120, 175],
+	},
+	"skill_quick_reload": {
+		"id": "skill_quick_reload", "name": "快速装填", "tag": "TEMPO", "role": "", "starting_tier": 0, "max_stacks": 2,
+		"desc": "本角色弹药技能耗尽弹药时，立刻装填 1 发弹药并施加 1.0 秒加速（每场限 2 次）。", "fmt": "本角色弹药技能耗尽弹药时，立刻装填 {n1} 发弹药并施加 {x2} 秒加速（每场限 2 次）。",
+		"t_v1": [1, 1, 2, 2], "t_v2": [1.0, 1.5, 2.0, 2.5],
+	},
+	"skill_haste_flow": {
+		"id": "skill_haste_flow", "name": "疾风流转", "tag": "TEMPO", "role": "", "starting_tier": 0, "max_stacks": 6,
+		"desc": "本角色技能获得加速时，随机 1 个冷却中技能充能 0.3 秒（每场限 6 次）。", "fmt": "本角色技能获得加速时，随机 1 个冷却中技能充能 {x1} 秒（每场限 6 次）。",
+		"t_v1": [0.30, 0.45, 0.65, 0.90],
+	},
+	"skill_chill_tempo": {
+		"id": "skill_chill_tempo", "name": "寒流节拍", "tag": "TEMPO", "role": "", "starting_tier": 1, "max_stacks": 5,
+		"desc": "每当首领技能被冻结，本角色随机 1 个冷却中技能充能 0.75 秒（每场限 5 次）。", "fmt": "每当首领技能被冻结，本角色随机 1 个冷却中技能充能 {x1} 秒（每场限 5 次）。",
+		"t_v1": [0.50, 0.75, 1.00, 1.35],
+	},
+	"skill_raid_sync": {
+		"id": "skill_raid_sync", "name": "团本共振", "tag": "TEMPO", "role": "", "starting_tier": 2,
+		"desc": "开战前 3.6 秒，全队所有技能获得加速。", "fmt": "开战前 {x1} 秒，全队所有技能获得加速。",
+		"t_v1": [2.0, 2.8, 3.6, 4.5],
+	},
+	# ── 新增 24 个职业专属天赋（TANK / MELEE / CASTER / HEALER 各 6 个：2 攻伐 + 2 壁垒 + 2 节律）──
+	"skill_tank_aegis_wall": {
+		"id": "skill_tank_aegis_wall", "name": "不屈壁垒", "tag": "DEFENSE", "role": "TANK", "starting_tier": 0,
+		"desc": "本角色获得的护盾量额外 +12％。", "fmt": "本角色获得的护盾量额外 +{p1}％。",
+		"t_v1": [0.12, 0.18, 0.25, 0.35],
+	},
+	"skill_tank_taunt_guard": {
+		"id": "skill_tank_taunt_guard", "name": "钢铁挑衅", "tag": "DEFENSE", "role": "TANK", "starting_tier": 1,
+		"desc": "自身处于嘲讽状态时，受到的直接伤害额外 -15％。", "fmt": "自身处于嘲讽状态时，受到的直接伤害额外 -{p1}％。",
+		"t_v1": [0.10, 0.15, 0.20, 0.26],
+	},
+	"skill_tank_counter_slam": {
+		"id": "skill_tank_counter_slam", "name": "盾反重击", "tag": "OFFENSE", "role": "TANK", "starting_tier": 0,
+		"desc": "自身每受到首领攻击 2 次，对首领造成 45 伤害。", "fmt": "自身每受到首领攻击 2 次，对首领造成 {n1} 伤害。",
+		"t_v1": [45, 70, 105, 150],
+	},
+	"skill_tank_frost_shatter": {
+		"id": "skill_tank_frost_shatter", "name": "碎冰铁拳", "tag": "OFFENSE", "role": "TANK", "starting_tier": 2,
+		"desc": "自身护盾 ≥ 250 时，本角色直接伤害 +45％。", "fmt": "自身护盾 ≥ 250 时，本角色直接伤害 +{p1}％。",
+		"t_v1": [0.25, 0.35, 0.45, 0.60],
+	},
+	"skill_tank_frontline_pace": {
+		"id": "skill_tank_frontline_pace", "name": "前线节律", "tag": "TEMPO", "role": "TANK", "starting_tier": 1,
+		"desc": "自身每受到首领攻击 3 次，为下方相邻队友随机 1 个冷却中技能充能 1.0 秒。", "fmt": "自身每受到首领攻击 3 次，为下方相邻队友随机 1 个冷却中技能充能 {x1} 秒。",
+		"t_v1": [0.70, 1.00, 1.30, 1.70],
+	},
+	"skill_tank_bulwark_aura": {
+		"id": "skill_tank_bulwark_aura", "name": "守护光环", "tag": "TEMPO", "role": "TANK", "starting_tier": 3,
+		"desc": "开战与每 8 秒，全队获得 210 护盾并使全队所有技能加速 1.5 秒。", "fmt": "开战与每 8 秒，全队获得 {n1} 护盾并使全队所有技能加速 {x2} 秒。",
+		"t_v1": [90, 120, 160, 210], "t_v2": [1.5, 1.5, 1.5, 1.5],
+	},
+	"skill_melee_bloodlust": {
+		"id": "skill_melee_bloodlust", "name": "嗜血狂袭", "tag": "OFFENSE", "role": "MELEE", "starting_tier": 0, "max_stacks": 6,
+		"desc": "本角色每次触发暴击，本场自身所有武器伤害 +4（上限 6 次）。", "fmt": "本角色每次触发暴击，本场自身所有武器伤害 +{n1}（上限 6 次）。",
+		"t_v1": [4, 6, 9, 13],
+	},
+	"skill_melee_ammo_frenzy": {
+		"id": "skill_melee_ammo_frenzy", "name": "火力倾泻", "tag": "OFFENSE", "role": "MELEE", "starting_tier": 1,
+		"desc": "本角色弹药技能造成的直接伤害额外 +22％。", "fmt": "本角色弹药技能造成的直接伤害额外 +{p1}％。",
+		"t_v1": [0.15, 0.22, 0.30, 0.40],
+	},
+	"skill_melee_battle_vigor": {
+		"id": "skill_melee_battle_vigor", "name": "战意回血", "tag": "DEFENSE", "role": "MELEE", "starting_tier": 0, "max_stacks": 8,
+		"desc": "本角色每次触发暴击，为自身回复 22 生命（每场限 8 次）。", "fmt": "本角色每次触发暴击，为自身回复 {n1} 生命（每场限 8 次）。",
+		"t_v1": [22, 34, 50, 72],
+	},
+	"skill_melee_parry_stance": {
+		"id": "skill_melee_parry_stance", "name": "格挡姿态", "tag": "DEFENSE", "role": "MELEE", "starting_tier": 1,
+		"desc": "本角色每触发 3 次武器技能，自身获得 85 护盾。", "fmt": "本角色每触发 3 次武器技能，自身获得 {n1} 护盾。",
+		"t_v1": [55, 85, 125, 175],
+	},
+	"skill_melee_combo_rush": {
+		"id": "skill_melee_combo_rush", "name": "连击冲锋", "tag": "TEMPO", "role": "MELEE", "starting_tier": 2, "max_stacks": 6,
+		"desc": "本角色触发暴击时，随机 1 个本行冷却中技能充能 0.9 秒（每场限 6 次）。", "fmt": "本角色触发暴击时，随机 1 个本行冷却中技能充能 {x1} 秒（每场限 6 次）。",
+		"t_v1": [0.45, 0.65, 0.90, 1.20],
+	},
+	"skill_melee_warlord_cry": {
+		"id": "skill_melee_warlord_cry", "name": "战神号令", "tag": "TEMPO", "role": "MELEE", "starting_tier": 3,
+		"desc": "开战时本场全队伤害永久 +24％，全队暴击率永久 +15％。", "fmt": "开战时本场全队伤害永久 +{p1}％，全队暴击率永久 +{p2}％。",
+		"t_v1": [0.10, 0.14, 0.18, 0.24], "t_v2": [0.08, 0.10, 0.12, 0.15],
+	},
+	"skill_caster_inferno": {
+		"id": "skill_caster_inferno", "name": "烈焰余温", "tag": "OFFENSE", "role": "CASTER", "starting_tier": 0,
+		"desc": "本角色法术技能造成的直接伤害额外 +10％。", "fmt": "本角色法术技能造成的直接伤害额外 +{p1}％。",
+		"t_v1": [0.10, 0.16, 0.23, 0.32],
+	},
+	"skill_caster_toxic_catalyst": {
+		"id": "skill_caster_toxic_catalyst", "name": "毒火共鸣", "tag": "OFFENSE", "role": "CASTER", "starting_tier": 1,
+		"desc": "首领同时拥有灼烧与剧毒时，本角色直接伤害 +22％。", "fmt": "首领同时拥有灼烧与剧毒时，本角色直接伤害 +{p1}％。",
+		"t_v1": [0.15, 0.22, 0.30, 0.40],
+	},
+	"skill_caster_mana_barrier": {
+		"id": "skill_caster_mana_barrier", "name": "奥术屏障", "tag": "DEFENSE", "role": "CASTER", "starting_tier": 0,
+		"desc": "本角色每触发 3 次技能，自身获得 45 护盾。", "fmt": "本角色每触发 3 次技能，自身获得 {n1} 护盾。",
+		"t_v1": [45, 70, 105, 145],
+	},
+	"skill_caster_frost_ward": {
+		"id": "skill_caster_frost_ward", "name": "霜甲护身", "tag": "DEFENSE", "role": "CASTER", "starting_tier": 2, "max_stacks": 5,
+		"desc": "每当首领技能被冻结，全队获得 88 护盾（每场限 5 次）。", "fmt": "每当首领技能被冻结，全队获得 {n1} 护盾（每场限 5 次）。",
+		"t_v1": [40, 60, 88, 125],
+	},
+	"skill_caster_arcane_echo": {
+		"id": "skill_caster_arcane_echo", "name": "奥术回响", "tag": "TEMPO", "role": "CASTER", "starting_tier": 1,
+		"desc": "本角色法术技能冷却时间额外 -10％。", "fmt": "本角色法术技能冷却时间额外 -{p1}％。",
+		"t_v1": [0.06, 0.10, 0.14, 0.18],
+	},
+	"skill_caster_star_convergence": {
+		"id": "skill_caster_star_convergence", "name": "星界汇聚", "tag": "TEMPO", "role": "CASTER", "starting_tier": 3,
+		"desc": "本角色每触发 4 次技能，为全队随机 2 个冷却中技能充能 1.5 秒，并为首领附加 10 层灼烧。", "fmt": "本角色每触发 4 次技能，为全队随机 2 个冷却中技能充能 {x1} 秒，并为首领附加 {n2} 层灼烧。",
+		"t_v1": [0.80, 1.00, 1.20, 1.50], "t_v2": [4, 6, 8, 10],
+	},
+	"skill_healer_overheal_shield": {
+		"id": "skill_healer_overheal_shield", "name": "溢疗护盾", "tag": "DEFENSE", "role": "HEALER", "starting_tier": 0,
+		"desc": "本角色治疗队友时，额外赋予目标治疗量 25％ 的护盾。", "fmt": "本角色治疗队友时，额外赋予目标治疗量 {p1}％ 的护盾。",
+		"t_v1": [0.25, 0.35, 0.45, 0.60],
+	},
+	"skill_healer_spring_grace": {
+		"id": "skill_healer_spring_grace", "name": "圣泉恩泽", "tag": "DEFENSE", "role": "HEALER", "starting_tier": 1,
+		"desc": "本角色所有治疗效果额外 +18％。", "fmt": "本角色所有治疗效果额外 +{p1}％。",
+		"t_v1": [0.12, 0.18, 0.26, 0.36],
+	},
+	"skill_healer_holy_wrath": {
+		"id": "skill_healer_holy_wrath", "name": "圣光惩击", "tag": "OFFENSE", "role": "HEALER", "starting_tier": 0, "max_stacks": 8,
+		"desc": "本角色每次治疗队友或驱散减益时，对首领造成 28 伤害（每场限 8 次）。", "fmt": "本角色每次治疗队友或驱散减益时，对首领造成 {n1} 伤害（每场限 8 次）。",
+		"t_v1": [28, 44, 66, 95],
+	},
+	"skill_healer_radiant_burn": {
+		"id": "skill_healer_radiant_burn", "name": "炽光净焰", "tag": "OFFENSE", "role": "HEALER", "starting_tier": 2, "max_stacks": 6,
+		"desc": "本角色造成直接伤害时，额外为首领附加 5 层灼烧（每场限 6 次）。", "fmt": "本角色造成直接伤害时，额外为首领附加 {n1} 层灼烧（每场限 6 次）。",
+		"t_v1": [2, 3, 5, 7],
+	},
+	"skill_healer_blessed_tempo": {
+		"id": "skill_healer_blessed_tempo", "name": "祝福节拍", "tag": "TEMPO", "role": "HEALER", "starting_tier": 1, "max_stacks": 6,
+		"desc": "本角色治疗队友时，为该队友随机 1 个冷却中技能充能 0.5 秒（每场限 6 次）。", "fmt": "本角色治疗队友时，为该队友随机 1 个冷却中技能充能 {x1} 秒（每场限 6 次）。",
+		"t_v1": [0.35, 0.50, 0.70, 0.95],
+	},
+	"skill_healer_divine_chorus": {
+		"id": "skill_healer_divine_chorus", "name": "神圣大合唱", "tag": "TEMPO", "role": "HEALER", "starting_tier": 3,
+		"desc": "开战时全队获得 12 层再生；每 7 秒驱散全队 2 层减益并全队回复 175 生命。", "fmt": "开战时全队获得 {n1} 层再生；每 7 秒驱散全队 2 层减益并全队回复 {n2} 生命。",
+		"t_v1": [4, 6, 8, 12], "t_v2": [60, 90, 125, 175],
 	},
 }
 const TALENTS: Dictionary = SKILLS
 const RELICS: Dictionary = SKILLS
 
-# ── 8 种个人随机 3 选 1 奇遇事件池（对当前角色个人生效）────────────────────────
+# ── 3 大定向导师（只传对应机制族技能/天赋，3 选 1 免费，重掷花金且每幕上限 1 次）──
+const TRAINERS: Dictionary = {
+	"trainer_offense": {
+		"id": "trainer_offense", "name": "攻伐导师", "role": "OFFENSE",
+		"desc": "只传授攻伐机制族技能与天赋：暴击、灼烧、剧毒、弹药、武器。",
+		"tags": ["暴击", "灼烧", "剧毒", "弹药", "武器"], "hiddenTagsAny": ["暴击", "灼烧", "剧毒", "弹药", "武器"],
+		"picks": 3, "is_free": true, "reroll_cost": 2, "reroll_max": 1,
+	},
+	"trainer_defense": {
+		"id": "trainer_defense", "name": "壁垒导师", "role": "DEFENSE",
+		"desc": "只传授壁垒机制族技能与天赋：护盾、生命、治疗、再生。",
+		"tags": ["护盾", "生命", "治疗", "再生"], "hiddenTagsAny": ["护盾", "生命", "治疗", "再生"],
+		"picks": 3, "is_free": true, "reroll_cost": 2, "reroll_max": 1,
+	},
+	"trainer_tempo": {
+		"id": "trainer_tempo", "name": "节律导师", "role": "TEMPO",
+		"desc": "只传授节律机制族技能与天赋：充能、加速、减速、冻结。",
+		"tags": ["充能", "加速", "减速", "冻结"], "hiddenTagsAny": ["充能", "加速", "减速", "冻结"],
+		"picks": 3, "is_free": true, "reroll_cost": 2, "reroll_max": 1,
+	},
+}
+
+# ── 个人随机 3 选 1 奇遇事件池（对当前角色个人生效；保留全部旧 key）──────────────
 const PERSONAL_EVENTS: Dictionary = {
-	"shop_discount": {"id": "shop_discount", "name": "大师特训", "desc": "获得 4 金；本角色技能研习立刻免费刷新，且本轮全场 6 折。"},
-	"cross_class": {"id": "cross_class", "name": "跨职秘传", "desc": "从随机 3 个其他职业的精品技能中拖拽 1 个直接习得。"},
+	# 商店类：由导师与特化研习承接
+	"shop_role": {"id": "shop_role", "name": "本职业特供", "desc": "随机刷新 4 个本职业技能，可自由购买、合成与刷新。"},
+	"shop_heavy": {"id": "shop_heavy", "name": "重型秘市", "desc": "只出现 2 至 3 格重型技能，可自由购买与刷新。"},
+	"shop_cross": {"id": "shop_cross", "name": "跨职黑市", "desc": "不限职业的精品机制技能商店，可自由购买与刷新。"},
+	"shop_high": {"id": "shop_high", "name": "高阶特供", "desc": "只出现金阶与钻阶技能，可自由购买与刷新。第三幕起开放。"},
+	# 3 大定向导师
+	"trainer_offense": {"id": "trainer_offense", "name": "攻伐导师", "desc": "从暴击、灼烧、剧毒、弹药、武器的技能与天赋中 3 选 1 免费获得。"},
+	"trainer_defense": {"id": "trainer_defense", "name": "壁垒导师", "desc": "从护盾、生命、治疗、再生的技能与天赋中 3 选 1 免费获得。"},
+	"trainer_tempo": {"id": "trainer_tempo", "name": "节律导师", "desc": "从充能、加速、减速、冻结的技能与天赋中 3 选 1 免费获得。"},
+	# 附魔祭坛与锻造升阶
+	"altar_enchant": {"id": "altar_enchant", "name": "附魔祭坛", "desc": "在 8 座批准附魔祭坛中选择 1 座，为本角色 1 件技能附加对应附魔（第 2 幕起开放，每幕至多 1 次，每件最多 1 个）。"},
 	"blacksmith": {"id": "blacksmith", "name": "技能大师", "desc": "任选本角色 1 个技能（含核心）免费提升 1 个品阶。"},
-	"skill_trainer": {"id": "skill_trainer", "name": "天赋导师", "desc": "从随机 3 个未习得的个人天赋中 3 选 1 永久习得。"},
+	# 永久微加成奇遇（替代出售触发）
+	"event_forge_buff": {"id": "event_forge_buff", "name": "工匠沙丘", "desc": "本角色所有伤害类技能永久 +10 伤害（一次性，不可复选叠加）。"},
+	"event_apothecary": {"id": "event_apothecary", "name": "药房", "desc": "本角色所有护盾类技能永久 +5 护盾，治疗类技能永久 +5 治疗（一次性，不可复选叠加）。"},
+	# 经典奇遇
 	"training": {"id": "training", "name": "实战演练", "desc": "本角色立刻获得 +3 经验与 +3 金。"},
-	"mystery_item": {"id": "mystery_item", "name": "秘传技能卷", "desc": "免费习得 1 个本职业当前幕品阶随机技能，并获得 +2 金。"},
 	"rest": {"id": "rest", "name": "营地休整", "desc": "本角色永久 +110 最大生命；若团队复活币不足 3 颗则回复 1 颗。"},
 	"gamble": {"id": "gamble", "name": "黑市赏金", "desc": "本角色立刻获得 +11 金与 1 次免费研习刷新。"},
+	"cross_class": {"id": "cross_class", "name": "跨职秘传", "desc": "从随机 3 个其他职业的精品技能中拖拽 1 个直接习得。"},
+	"skill_trainer": {"id": "skill_trainer", "name": "天赋导师", "desc": "从随机 3 个未习得的个人天赋中 3 选 1 永久习得。"},
+	"class_mentor": {"id": "class_mentor", "name": "职业宗师", "desc": "优先从本职业专属个人天赋中 3 选 1 免费习得（可重掷 1 次）。"},
+	"raid_supply": {"id": "raid_supply", "name": "团本补给站", "desc": "全队每人获得 +4 金，且本角色永久 +70 最大生命与 1 次免费研习刷新。"},
+	"shop_discount": {"id": "shop_discount", "name": "大师特训", "desc": "获得 4 金；本角色技能研习立刻免费刷新，且本轮全场 6 折。"},
+	"mystery_item": {"id": "mystery_item", "name": "秘传技能卷", "desc": "免费习得 1 个本职业当前幕品阶随机技能，并获得 +2 金。"},
 }
 
 # ── 条件触发文案（覆盖全部 default_condition / selectable_conditions）────────
@@ -330,6 +665,34 @@ static func tier_val(item_id: String, key: String, tier: int, fallback: float = 
 ## 有效冷却代理：直接返回该阶基础冷却（保留 mods 兼容旧调用）。
 static func effective_cd(item_id: String, tier: int, mods: Dictionary = {}) -> float:
 	return ItemLib.effective_cd(item_id, tier, mods)
+
+## 个人天赋四阶查值：按 t_v1 / t_v2 数组取阶（0 铜 / 1 银 / 2 金 / 3 钻），缺省返回 0。
+static func skill_val(sid: String, tier: int, key: String = "v1") -> float:
+	var def: Dictionary = SKILLS.get(sid, {}) as Dictionary
+	var arr: Variant = def.get("t_" + key, null)
+	if arr is Array and (arr as Array).size() > 0:
+		return float((arr as Array)[clampi(tier, 0, 3)])
+	return 0.0
+
+static func _skill_fmt_num(v: float, decimal: bool) -> String:
+	if not decimal: return str(int(roundf(v)))
+	var s: String = "%.2f" % v
+	if s.ends_with("0"): s = s.left(s.length() - 1)
+	if s.ends_with("."): s = s.left(s.length() - 1)
+	return s
+
+## 生成某品阶的个人天赋说明：替换 fmt 中的 {p1}/{n1}/{x1}/{p2}/{n2}/{x2}。
+static func format_skill_desc(sid: String, tier: int) -> String:
+	var def: Dictionary = SKILLS.get(sid, {}) as Dictionary
+	var out: String = str(def.get("fmt", def.get("desc", "")))
+	if out == "": return ""
+	var t: int = clampi(tier, 0, 3)
+	for k in ["1", "2"]:
+		var v: float = skill_val(sid, t, "v" + str(k))
+		out = out.replace("{p" + str(k) + "}", str(int(roundf(v * 100.0))))
+		out = out.replace("{n" + str(k) + "}", str(int(roundf(v))))
+		out = out.replace("{x" + str(k) + "}", _skill_fmt_num(v, true))
+	return out
 
 ## 界面字体：按字重缓存 Noto Sans SC 可变字体实例。
 static func ui_font(weight: int = 500) -> Font:

@@ -2,35 +2,96 @@ extends RefCounted
 ## Raid Matrix AI 队友：整备购物 / 个人奇遇自动选择 / 自主升阶。纯逻辑零 UI，只操作 AI 托管行。
 const D := preload("res://raid_matrix/rm_data.gd")
 const Bag := preload("res://raid_matrix/rm_bag.gd")
-const EVENT_PRIORITY: Array[String] = ["skill_trainer", "blacksmith", "training", "mystery_item", "shop_discount", "gamble", "rest", "cross_class"]
+const EVENT_PRIORITY: Array[String] = ["shop_role", "class_mentor", "trainer_offense", "trainer_defense", "trainer_tempo", "skill_trainer", "shop_heavy", "shop_cross", "shop_high", "blacksmith", "altar_enchant", "raid_supply", "event_forge_buff", "event_apothecary", "training", "mystery_item", "shop_discount", "gamble", "rest", "cross_class"]
 
-static func run_prep_for_ai(run: RefCounted, ai_rows: Array[int]) -> void:
+static func run_prep_for_ai(run: RefCounted, ai_rows: Array) -> void:
 	for row: int in ai_rows:
 		if _valid(run, row):
 			_place_owned(run, row)
 			_shop(run, row)
 			_avoid_danger(run, row)
 
-static func auto_handle_personal_events(run: RefCounted, ai_rows: Array[int]) -> void:
+static func auto_handle_personal_events(run: RefCounted, ai_rows: Array) -> void:
+	var start_node: int = int(run.node_idx)
 	for row: int in ai_rows:
-		if not _valid(run, row) or row >= run.personal_events.size() or bool(run.personal_events[row].get("done", false)):
+		if str(run.phase) != "personal_event" or int(run.node_idx) != start_node:
+			break
+		if not _valid(run, row) or row >= run.personal_events.size():
 			continue
-		var ev: Dictionary = run.personal_events[row]
-		for id: String in EVENT_PRIORITY:
-			if (ev.choices as Array).has(id):
-				run.choose_personal_event(row, id)
-				break
-		# 若进入二段子选择且 run 仍在同一奇遇阶段（未被推进），立即替 AI 完成子选择。
-		if row < run.personal_events.size() and not bool(run.personal_events[row].get("done", false)) and str(run.personal_events[row].get("sub_kind", "")) != "":
-			var opts: Array = run.personal_events[row].sub_options
-			var sk: String = str(run.personal_events[row].sub_kind)
-			if opts.is_empty():
-				continue
-			if sk == "cross_class": run.choose_personal_sub(row, 0)
-			elif sk == "skill_trainer": run.choose_personal_sub(row, str(opts[0]))
-			elif sk == "blacksmith": run.choose_personal_sub(row, int(opts[0]))
+		_auto_event(run, row)
 
-static func ai_upgrade_own_items(run: RefCounted, ai_rows: Array[int], count: int = 1) -> void:
+## 事件阶段完整收尾：选择遭遇 → 解析子选择（商店/导师/祭坛）→ 保证不卡死。
+static func _auto_event(run: RefCounted, row: int) -> void:
+	var ev: Dictionary = run.personal_events[row]
+	if bool(ev.get("done", false)): return
+	if str(ev.get("picked", "")) == "":
+		for id: String in EVENT_PRIORITY:
+			if (ev.choices as Array).has(id) and run.choose_personal_event(row, id): break
+		ev = run.personal_events[row]
+		if not bool(ev.get("done", false)) and str(ev.get("picked", "")) == "" and not (ev.choices as Array).is_empty():
+			run.choose_personal_event(row, str(ev.choices[0]))
+			ev = run.personal_events[row]
+	if bool(ev.get("done", false)): return
+	var sk: String = str(ev.get("sub_kind", "")); var opts: Array = ev.get("sub_options", [])
+	if sk == "shop_visit":
+		_shop_visit(run, row); return
+	elif sk == "trainer" or sk == "skill_trainer":
+		if not opts.is_empty() and run.choose_personal_sub(row, 0): return
+	elif sk == "altar_enchant":
+		var uid: int = _altar_uid(run, opts)
+		if uid >= 0 and run.choose_personal_sub(row, uid): return
+	elif sk == "blacksmith":
+		for u: Variant in opts:
+			if run.choose_personal_sub(row, int(u)): return
+	elif sk == "cross_class":
+		if not opts.is_empty() and run.choose_personal_sub(row, 0): return
+	if not bool(run.personal_events[row].get("done", false)) and str(run.personal_events[row].get("sub_kind", "")) != "":
+		run.leave_personal_event(row)
+
+## 事件商店：优先买得起的同阶升级与缺口技能，买不动后离开，避免长期停留。
+static func _shop_visit(run: RefCounted, row: int) -> void:
+	for _round: int in 2:
+		var ev: Dictionary = run.personal_events[row]
+		var offers: Array = ev.get("sub_options", [])
+		var idxs: Array[int] = []
+		for i: int in offers.size():
+			var offer: Dictionary = offers[i]; var id: String = str(offer.get("item_id", ""))
+			if not D.ITEMS.has(id) or int(run.roster[row].gold) < int(run.offer_price(offer, row)): continue
+			if not run.can_upgrade_offer(row, offer) and _owns_id(run, row, id): continue
+			idxs.append(i)
+		idxs.sort_custom(func(a: int, b: int) -> bool: return _offer_score(run, row, offers[a]) > _offer_score(run, row, offers[b]))
+		var bought: bool = false
+		for i: int in idxs:
+			if run.buy_event_offer(row, i): bought = true
+		if not bought: break
+	run.leave_personal_event(row)
+
+static func _offer_score(run: RefCounted, row: int, offer: Dictionary) -> int:
+	var id: String = str(offer.get("item_id", ""))
+	if not D.ITEMS.has(id): return -1
+	var score: int = int(offer.get("tier", 0)) + (10 if str(D.ITEMS[id].pool_role) == _role(run, row) else 0)
+	return score + (100 if run.can_upgrade_offer(row, offer) else 0)
+
+static func _owns_id(run: RefCounted, row: int, item_id: String) -> bool:
+	for it: Dictionary in run.row_items(row) + run.stash_of(row):
+		if str(it.get("item_id", "")) == item_id: return true
+	return false
+
+## 附魔祭坛：优先核心，其次最高阶未附魔技能，再次最高阶技能（覆盖旧附魔）。
+static func _altar_uid(run: RefCounted, opts: Array) -> int:
+	var best: int = -1; var best_score: int = -1
+	for u: Variant in opts:
+		var it: Dictionary = run.find_item(int(u))
+		if it.is_empty(): continue
+		var enchanted: bool = str(it.get("enchant", "")) != ""
+		var score: int = 0
+		if Bag.is_core(str(it.item_id)) and not enchanted: score = 1000
+		elif not enchanted: score = 100 + int(it.get("tier", 0))
+		else: score = int(it.get("tier", 0))
+		if score > best_score: best_score = score; best = int(u)
+	return best
+
+static func ai_upgrade_own_items(run: RefCounted, ai_rows: Array, count: int = 1) -> void:
 	for row: int in ai_rows:
 		if not _valid(run, row):
 			continue
@@ -125,7 +186,7 @@ static func _avoid_danger(run: RefCounted, row: int) -> void:
 	var danger: Array[int] = _danger(run)
 	for it: Dictionary in run.row_items(row):
 		var id: String = str(it.item_id)
-		if not danger.has(int(it.col)) or Bag.is_core(id) or str(D.ITEMS[id].trigger_mode) == "PASSIVE":
+		if not danger.has(int(it.col)) or Bag.is_core(id) or str(D.ITEMS[id].trigger_mode) == "PASSIVE" or str(it.get("enchant", "")) == "radiant":
 			continue
 		var col: int = _safe_col(run, row, int(it.size), danger, int(it.uid))
 		if col >= 0:

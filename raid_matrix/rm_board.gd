@@ -14,10 +14,12 @@ signal hover_changed(info: Dictionary)
 signal sell_requested(uid: int)
 signal bag_quick_requested(uid: int, to_bag: bool)
 signal item_clicked(uid: int)
+signal tactic_clicked(uid: int, rect: Rect2)
 signal unlock_requested
 signal move_requested(uid: int, to_row: int, to_col: int)
 signal swap_requested(r1: int, r2: int)
 signal external_drop_requested(payload: Dictionary, to_row: int, to_col: int)
+signal inspect_requested(info: Dictionary)
 
 var run: RefCounted = null
 var theater: Control = null
@@ -55,22 +57,22 @@ func _sim_item(uid: int) -> Dictionary:
 func _bag_col_at(pos: Vector2, sz: int) -> int:
 	return clampi(int((pos.x - R.GRID_X) / (R.CELL_W + R.COL_GAP)), 0, D.STASH_SLOTS - sz)
 
+## 可自由整理的时段：整备 + 奇遇/掉落（战斗与结算除外）。打开背包、拖拽、换位、卖卡、切条件全部复用。
+func _editable() -> bool:
+	return run != null and str(run.phase) in R.EDIT_PHASES
+
 func _boss_skill_hit(pos: Vector2) -> int:
 	if run == null or run.sim == null or (backpack_open and R.BAG_RECT.has_point(pos)):
-		return -1
-	if str(run.phase) in ["personal_event", "boss_drop"]:
 		return -1
 	var skills: Array = run.sim.boss.get("skills", [])
 	for i in skills.size():
 		var sk: Dictionary = skills[i]
-		if R.boss_cell_rect(int(sk.get("col", i)), int(sk.get("size", 1)), int(sk.get("row", 0))).has_point(pos):
+		if R.boss_cell_rect(int(sk.get("row", 0)), int(sk.get("col", i)), int(sk.get("size", 1))).has_point(pos):
 			return i
 	return -1
 
 func _boss_talent_hit(pos: Vector2) -> int:
 	if run == null or run.sim == null or (backpack_open and R.BAG_RECT.has_point(pos)):
-		return -1
-	if str(run.phase) in ["personal_event", "boss_drop"]:
 		return -1
 	var talents: Array = run.sim.boss.get("talents", [])
 	for i in mini(talents.size(), 3):
@@ -130,9 +132,10 @@ func _set_hover(info: Dictionary) -> void:
 	if _hover_info == info:
 		return
 	_hover_info = info
-	_hover_uid = int(info.get("uid", -1))
-	_hover_skill = int(info.get("skill_idx", -1))
-	_hover_hero_skill = Vector2i(int(info.get("row", -1)), int(info.get("skill_idx", -1))) if str(info.get("kind", "")) == "skill_passive" else Vector2i(-1, -1)
+	var kind: String = str(info.get("kind", ""))
+	_hover_uid = int(info.get("uid", -1)) if kind == "item" else -1
+	_hover_skill = int(info.get("idx", -1)) if kind == "boss_skill" else -1
+	_hover_hero_skill = Vector2i(int(info.get("row", -1)), int(info.get("idx", -1))) if kind == "talent" else Vector2i(-1, -1)
 	if theater != null:
 		theater.hovered_skill = _hover_skill
 	emit_signal("hover_changed", info)
@@ -145,32 +148,94 @@ func _hero_skill_hit(pos: Vector2) -> Vector2i:
 		if r >= run.roster.size():
 			continue
 		var skills: Array = run.roster[r].get("skills", [])
-		for i in mini(skills.size(), 6):
+		for i in mini(skills.size(), 10):
 			if R.hero_skill_rect(r, i).has_point(pos):
 				return Vector2i(r, i)
 	return Vector2i(-1, -1)
 
-func _hover_at(pos: Vector2) -> void:
+## 战中状态胶囊命中：首领状态（未被打开的背包遮挡）+ 四名队友状态。矩形与 rm_draw 绘制共用单一事实源。
+func _status_hit(pos: Vector2) -> Dictionary:
+	if run == null or run.sim == null:
+		return {}
+	if not (backpack_open and R.BAG_RECT.has_point(pos)):
+		for p in R.boss_status_pills(run.sim.boss):
+			if (p.rect as Rect2).has_point(pos):
+				return {"kind": "status", "status_key": str(p.key), "label": str(p.label), "value": int(p.value), "sec": float(p.sec),
+					"target": "boss", "target_name": str(run.sim.boss.get("name", "首领")), "rect": p.rect, "uid": -1, "skill_idx": -1}
+	var hate_row: int = int(run.sim.get_hate_target().get("row", -1))
+	for r in D.ROWS:
+		if r >= run.sim.heroes.size():
+			break
+		var hero: Dictionary = run.sim.heroes[r]
+		for p in R.hero_status_pills(r, hero, r == hate_row):
+			if (p.rect as Rect2).has_point(pos):
+				return {"kind": "status", "status_key": str(p.key), "label": str(p.label), "value": int(p.value), "sec": float(p.sec),
+					"target": "hero", "target_name": str(hero.get("name", "")), "rect": p.rect, "uid": -1, "skill_idx": -1}
+	return {}
+
+## 完整命中信息：首领技能 > 首领天赋 > 个人天赋 > 战斗状态 > 棋盘/背包道具。悬停与右键检视共用同一份构造。
+func _info_at(pos: Vector2) -> Dictionary:
 	var info: Dictionary = {"kind": "none", "uid": -1, "skill_idx": -1}
-	if run != null:
-		var si: int = _boss_skill_hit(pos)
-		var ti: int = _boss_talent_hit(pos)
-		var hs: Vector2i = _hero_skill_hit(pos)
-		if si >= 0:
-			info = {"kind": "skill", "uid": -1, "skill_idx": si}
-		elif ti >= 0:
-			var talents: Array = run.sim.boss.get("talents", [])
-			var tid: String = str(talents[ti]) if ti < talents.size() else ""
-			info = {"kind": "boss_talent", "talent_id": tid, "talent_idx": ti, "uid": -1, "skill_idx": -1}
-		elif hs.x >= 0:
-			var sid: String = str(run.roster[hs.x].get("skills", [])[hs.y])
-			info = {"kind": "skill_passive", "skill_id": sid, "row": hs.x, "skill_idx": hs.y, "uid": -1}
-		else:
-			var it: Dictionary = _hit_any(pos)
-			if not it.is_empty():
-				info = {"kind": "item", "uid": int(it.get("uid", -1)), "skill_idx": -1}
+	if run == null:
+		return info
+	var si: int = _boss_skill_hit(pos)
+	var ti: int = _boss_talent_hit(pos)
+	var hs: Vector2i = _hero_skill_hit(pos)
+	if si >= 0:
+		var bskills: Array = run.sim.boss.get("skills", [])
+		var sk: Dictionary = bskills[si] if si < bskills.size() else {}
+		info = {"kind": "boss_skill", "idx": si, "skill": sk, "skill_idx": si, "uid": -1,
+			"rect": R.boss_cell_rect(int(sk.get("row", 0)), int(sk.get("col", si)), int(sk.get("size", 1)))}
+	elif ti >= 0:
+		var talents: Array = run.sim.boss.get("talents", [])
+		var tid: String = str(talents[ti]) if ti < talents.size() else ""
+		info = {"kind": "boss_talent", "talent_id": tid, "talent_idx": ti, "rect": R.boss_talent_rect(ti), "uid": -1, "skill_idx": -1}
+	elif hs.x >= 0:
+		var sk_list: Array = run.roster[hs.x].get("skills", []) if hs.x < run.roster.size() else []
+		if hs.y < sk_list.size():
+			info = {"kind": "talent", "skill_id": R.skill_id_of(sk_list[hs.y]), "tier": R.skill_tier_of(sk_list[hs.y]),
+				"row": hs.x, "idx": hs.y, "rect": R.hero_skill_rect(hs.x, hs.y), "uid": -1, "skill_idx": -1}
+	else:
+		var st: Dictionary = _status_hit(pos)
+		if not st.is_empty():
+			return st
+		var it: Dictionary = _hit_any(pos)
+		if not it.is_empty():
+			var uid: int = int(it.get("uid", -1))
+			var row: int = int(it.get("row", -1))
+			var rect: Rect2 = R.bag_cell_rect(int(it.get("col", 0)), int(it.get("size", 1))) if row < 0 else R.cell_rect(row, int(it.get("col", 0)), int(it.get("size", 1)))
+			info = {"kind": "item", "uid": uid, "item": it, "sim_item": _sim_item(uid), "rect": rect,
+				"item_id": str(it.get("item_id", "")), "tier": int(it.get("tier", 0)), "skill_idx": -1}
+	return info
+
+func _hover_at(pos: Vector2) -> void:
+	if not dragging.is_empty():
+		_set_hover({"kind": "none", "uid": -1, "skill_idx": -1})
+		return
+	var info: Dictionary = _info_at(pos)
 	_hover_boss_talent = int(info.get("talent_idx", -1)) if str(info.get("kind", "")) == "boss_talent" else -1
 	_set_hover(info)
+
+## TACTIC 响应技能单击：返回 [uid, rect]；非 TACTIC 或无备选条件返回空数组。
+func _tactic_payload(uid: int) -> Array:
+	if run == null:
+		return []
+	var it: Dictionary = run.find_item(uid)
+	if it.is_empty():
+		return []
+	var def: Dictionary = D.ITEMS.get(str(it.get("item_id", "")), {})
+	if str(def.get("category", "")) != "TACTIC" or (def.get("selectable_conditions", []) as Array).is_empty():
+		return []
+	var row: int = int(it.get("row", -1))
+	var rect: Rect2 = R.bag_cell_rect(int(it.get("col", 0)), int(it.get("size", 1))) if row < 0 else R.cell_rect(row, int(it.get("col", 0)), int(it.get("size", 1)))
+	return [uid, rect]
+
+func _emit_tactic(uid: int) -> void:
+	var payload: Array = _tactic_payload(uid)
+	if payload.is_empty():
+		return
+	var rect: Rect2 = payload[1]
+	emit_signal("tactic_clicked", uid, rect)
 
 # ── 预览 ──────────────────────────────────────────────────────────────────────
 func _preview_for(mouse: Vector2) -> Dictionary:
@@ -259,6 +324,7 @@ func begin_external_drag(payload: Dictionary) -> void:
 	_pending.clear()
 	dragging = payload.duplicate()
 	dragging["mouse"] = get_local_mouse_position()
+	_set_hover({"kind": "none", "uid": -1, "skill_idx": -1})
 	queue_redraw()
 	if drag_overlay != null:
 		drag_overlay.queue_redraw()
@@ -299,8 +365,8 @@ func consume_events(events: Array) -> void:
 				var to_row: int = int(e.get("to_row", 0))
 				_beams.append({
 					"t": BEAM_LIFE,
-					"a": R.boss_cell_rect(clampi(fr_col, 0, D.MAX_SLOTS - 1), 1, clampi(fr_row, 0, 1)).get_center(),
-					"b": R.boss_cell_rect(clampi(to_col, 0, D.MAX_SLOTS - 1), 1, clampi(to_row, 0, 1)).get_center(),
+					"a": R.boss_cell_rect(clampi(fr_row, 0, 1), clampi(fr_col, 0, D.MAX_SLOTS - 1)).get_center(),
+					"b": R.boss_cell_rect(clampi(to_row, 0, 1), clampi(to_col, 0, D.MAX_SLOTS - 1)).get_center(),
 					"color": bcol,
 				})
 			"flash":
@@ -370,20 +436,29 @@ func _gui_input(ev: InputEvent) -> void:
 	elif ev is InputEventMouseButton:
 		var mb: InputEventMouseButton = ev as InputEventMouseButton
 		var pos: Vector2 = mb.position
-		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
-			if str(run.phase) == "prep":
-				_quick_click(pos)
+		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			# 右键专用于详细检视（不进入拖拽）；Shift + 左键 才做原来的快捷存取背包。
+			if mb.pressed and dragging.is_empty():
+				_pending.clear()
+				var info: Dictionary = _info_at(pos)
+				if not (str(info.get("kind", "none")) in ["none", "status"]):
+					emit_signal("inspect_requested", info)
 			return
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
 		if mb.pressed:
+			if mb.shift_pressed:
+				_quick_click(pos)
+				return
 			if not dragging.is_empty() and dragging.has("source"):
 				return
-			if str(run.phase) == "prep" or (backpack_open and R.bag_close_rect().has_point(pos)):
+			if _editable() or (backpack_open and R.bag_close_rect().has_point(pos)):
 				_on_press(pos)
 			elif _hit_any(pos).size() > 0:
-				var hit: Dictionary = _hit_any(pos)
-				emit_signal("item_clicked", int(hit.get("uid", -1)))   # 战斗期仅允许单击查看
+				var clicked: Dictionary = _hit_any(pos)
+				var cuid: int = int(clicked.get("uid", -1))
+				emit_signal("item_clicked", cuid)   # 战斗期仅允许单击查看
+				_emit_tactic(cuid)
 		elif not _pending.is_empty() or not dragging.is_empty():
 			_on_release(pos)
 
@@ -393,7 +468,7 @@ func _try_promote() -> bool:
 	var pos: Vector2 = p.get("mouse", p.press_pos)
 	if pos.distance_to(p.press_pos) < DRAG_DIST and Time.get_ticks_msec() - int(p.press_ms) < HOLD_MS:
 		return false
-	if str(run.phase) != "prep":
+	if not _editable():
 		return false
 	if not _can_control(int(p.owner_row) if int(p.owner_row) >= 0 else int(run.selected_row)):
 		return false
@@ -401,6 +476,7 @@ func _try_promote() -> bool:
 	d.erase("bound")
 	dragging = d
 	_pending.clear()
+	_set_hover({"kind": "none", "uid": -1, "skill_idx": -1})
 	return true
 
 func _on_motion(pos: Vector2) -> void:
@@ -424,7 +500,7 @@ func _finish_swap(r1: int, r2: int) -> void:
 	emit_signal("swap_requested", r1, r2)
 
 func _pick_swap(r: int) -> void:
-	if str(run.phase) != "prep":
+	if not _editable():
 		return
 	if swap_src < 0:
 		if _can_control(r):
@@ -446,7 +522,7 @@ func _on_press(pos: Vector2) -> void:
 	if not st.is_empty():
 		_begin_press(st, pos)
 		return
-	if str(run.phase) != "prep":
+	if not _editable():
 		return
 	for r in D.ROWS:
 		if R.swap_btn_rect(r).has_point(pos):
@@ -536,10 +612,11 @@ func _on_release(pos: Vector2) -> void:
 		var uid2: int = int(_pending.get("uid", -1))
 		_pending.clear()
 		emit_signal("item_clicked", uid2)
+		_emit_tactic(uid2)
 		queue_redraw()
 
 func _quick_click(pos: Vector2) -> void:
-	if str(run.phase) != "prep":
+	if not _editable():
 		return
 	var hit: Dictionary = _hit_any(pos)
 	if hit.is_empty():
@@ -563,7 +640,7 @@ func _is_adjacent(pos: Dictionary, it: Dictionary) -> bool:
 	return (r == row - 1 or r == row + 1) and c < col + sz and col < c + s or (r == row and (c + s == col or c == col + sz))
 
 func _draw() -> void:
-	R.draw_workspace_bg(self)
+	R.draw_workspace_bg(self, run)
 	if run == null:
 		return
 	R.draw_top_hud(self, run)
