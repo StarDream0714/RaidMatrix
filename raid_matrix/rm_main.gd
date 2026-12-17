@@ -1128,7 +1128,7 @@ func _build_event_main(box: Node, row: int) -> void:
 ## 类别语义色：商店晴蓝 / 导师紫 / 附魔祭坛橙 / 锻造金 / 永久微加成绿 / 经典奇遇青。
 func _choice_style(id: String) -> Array:
 	match id:
-		"shop_role", "shop_heavy", "shop_cross", "shop_high":
+		"shop_role", "shop_support", "shop_heavy", "shop_cross", "shop_high":
 			return [R.CYAN, "商店"]
 		"trainer_offense", "trainer_defense", "trainer_tempo", "skill_trainer", "class_mentor":
 			return [R.VIOLET, "导师"]
@@ -1136,8 +1136,12 @@ func _choice_style(id: String) -> Array:
 			return [R.BURN, "附魔祭坛"]
 		"blacksmith":
 			return [R.GOLD, "锻造升阶"]
-		"event_forge_buff", "event_apothecary", "raid_supply":
+		"event_forge_buff", "event_apothecary", "raid_supply", "event_war_horn", "event_field_medic":
 			return [R.GREEN, "永久加成"]
+		"event_relic_vault":
+			return [R.GOLD, "秘宝奇遇"]
+		"event_tactical_drill":
+			return [Color("#0891B2"), "战术奇遇"]
 	return [Color("#0891B2"), "经典奇遇"]
 
 func _enc_choices(right: Node, ev: Dictionary, row: int) -> void:

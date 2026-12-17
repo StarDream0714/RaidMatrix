@@ -2,7 +2,7 @@ extends RefCounted
 ## Raid Matrix AI 队友：整备购物 / 个人奇遇自动选择 / 自主升阶。纯逻辑零 UI，只操作 AI 托管行。
 const D := preload("res://raid_matrix/rm_data.gd")
 const Bag := preload("res://raid_matrix/rm_bag.gd")
-const EVENT_PRIORITY: Array[String] = ["shop_role", "class_mentor", "trainer_offense", "trainer_defense", "trainer_tempo", "skill_trainer", "shop_heavy", "shop_cross", "shop_high", "blacksmith", "altar_enchant", "raid_supply", "event_forge_buff", "event_apothecary", "training", "mystery_item", "shop_discount", "gamble", "rest", "cross_class"]
+const EVENT_PRIORITY: Array[String] = ["shop_role", "shop_high", "altar_enchant", "class_mentor", "trainer_offense", "trainer_defense", "trainer_tempo", "skill_trainer", "shop_support", "blacksmith", "event_relic_vault", "shop_heavy", "shop_cross", "event_field_medic", "event_war_horn", "event_forge_buff", "event_apothecary", "raid_supply", "event_tactical_drill", "training", "mystery_item", "shop_discount", "gamble", "rest", "cross_class"]
 
 static func run_prep_for_ai(run: RefCounted, ai_rows: Array) -> void:
 	for row: int in ai_rows:

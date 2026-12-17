@@ -5,6 +5,8 @@ extends RefCounted
 const D := preload("res://raid_matrix/rm_data.gd")
 const E := preload("res://raid_matrix/rm_effects.gd")
 
+static var _icon_cache: Dictionary = {}
+
 # ── 全宽 1920×1080 布局预算（rm_board.gd / rm_main.gd 复用做输入命中）───────────
 # 顶部 52 HUD + 132 剧场（y 52..184）→ 首领 2×8（y 190..442）→ 列头 446..470 → 4×8 矩阵（474..1068）。
 # BOSS 2×8、背包 1×8、列标 C1..C8 与玩家 4×8 共用 GRID_X / CELL_W；BOSS 信息卡与 4 行英雄信息卡共用 HERO_X / HERO_W。
@@ -705,7 +707,18 @@ static func draw_matrix_grid(c: CanvasItem, run: RefCounted) -> void:
 
 # ── 道具卡 ────────────────────────────────────────────────────────────────────
 ## 分类图标：整体按 s 缩放（144×144 卡 s=1，检视放大约 260×260 时 s≈1.8）。
+static func _item_icon(id: String) -> Texture2D:
+	if id == "": return null
+	if not _icon_cache.has(id):
+		var path: String = "res://assets/item_icons/%s.png" % id
+		_icon_cache[id] = load(path) as Texture2D if ResourceLoader.exists(path) else null
+	return _icon_cache[id] as Texture2D
+
 static func _badge(c: CanvasItem, p: Vector2, def: Dictionary, col: Color, a: float, s: float = 1.0) -> void:
+	var tex: Texture2D = _item_icon(str(def.get("id", "")))
+	if tex != null:
+		c.draw_texture_rect(tex, Rect2(p.x - 21.0 * s, p.y - 21.0 * s, 42.0 * s, 42.0 * s), false, Color(1.0, 1.0, 1.0, a))
+		return
 	var r: float = 15.0 * s
 	rr(c, Rect2(p.x - r, p.y - r, r * 2.0, r * 2.0), Color(col, 0.10 * a), 8.0 * s, Color(col, 0.55 * a), 1.5 * s)
 	var w: float = 3.2 * s
@@ -846,9 +859,9 @@ static func draw_item_card(c: CanvasItem, rect: Rect2, item: Dictionary, sim_ite
 		_draw_cd_veil(c, rect, ratio, Color(1.0, 0.80, 0.12, 0.28 * a), Color("#F59E0B", 0.88 * a), 5.5 * s)
 	# 3) 稀有度粗边框
 	_draw_rarity_frame(c, rect, tier, fade, s)
-	# 4) 中央图标（32*s×32*s，中心 y+54*s）
+	# 4) 中央图标（中心 y+52*s）
 	var cx: float = x + w * 0.5
-	_badge(c, Vector2(cx, y + 54.0 * s), def, cat, fade, s)
+	_badge(c, Vector2(cx, y + 52.0 * s), def, cat, fade, s)
 	# 5) 技能名（15*s 粗体，居中于左右箭头之间；过长自动缩字号）
 	var name_txt: String = str(def.get("name", ""))
 	var name_sz: int = int(round(15.0 * s))
@@ -856,7 +869,7 @@ static func draw_item_card(c: CanvasItem, rect: Rect2, item: Dictionary, sim_ite
 	var name_avail: float = maxf(40.0, w - 60.0 * s)
 	while name_sz > min_name_sz and _tw(name_txt, name_sz) > name_avail:
 		name_sz -= 1
-	mid(c, Rect2(x + 30.0 * s, y + 73.0 * s, w - 60.0 * s, 22.0 * s), name_txt, name_sz, Color(TEXT, fade), 800)
+	mid(c, Rect2(x + 30.0 * s, y + 76.0 * s, w - 60.0 * s, 22.0 * s), name_txt, name_sz, Color(TEXT, fade), 800)
 	# 6) 四向箭头：LEFT/RIGHT 贴左右中部，DOWN 底部居中，UP 左下角；有 ▲升阶 时 UP 改到左上安全带下方
 	var dirs: Array = def.get("directions", [])
 	var up_ribbon: bool = bool(opts.get("upgrade_ribbon", false))

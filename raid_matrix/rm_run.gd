@@ -188,7 +188,7 @@ func gain_xp(row: int, amount: int) -> Array[String]:
 		_gold(row, int(D.LEVEL_GOLD_GAIN[idx]))
 		var msg: String = "%s升至 %d 级" % [str(D.HEROES[h.hero_id].name), int(h.level)]
 		if int(h.level) % 2 == 0: msg += "，" + _upgrade_lowest(row)
-		if int(h.level) == 3 or int(h.level) == 5: msg += "，" + _learn_random_skill(row)
+		if int(h.level) == 4: msg += "，" + _learn_random_skill(row)
 		logs.append(msg)
 	return logs
 func _upgrade_lowest(row: int) -> String:
@@ -476,17 +476,19 @@ func _weighted_pick(weights: Dictionary) -> String:
 func _event_row_of_choice(row: int) -> Array[String]:
 	var act: int = current_act(); var step: int = int(current_node().get("step", 0))
 	var out: Array[String] = []
-	var first: Dictionary = {"shop_role": 4, "shop_heavy": 1, "shop_cross": 1, "skill_trainer": 1, "trainer_offense": 1, "trainer_defense": 1, "trainer_tempo": 1}
-	if act >= 3: first["shop_high"] = 1
+	var first: Dictionary = {"shop_role": 5, "shop_support": 2, "shop_heavy": 2, "shop_cross": 1}
+	if act >= 3: first["shop_high"] = 2
 	out.append(_weighted_pick(first))
-	var second: Dictionary = {"blacksmith": 1, "trainer_offense": 1, "trainer_defense": 1, "trainer_tempo": 1, "class_mentor": 2}
-	if act >= 2 and int(roster[row].get("altar_used_act", 0)) < act: second["altar_enchant"] = 1
+	var second: Dictionary = {"blacksmith": 4, "event_tactical_drill": 3, "event_relic_vault": 3, "class_mentor": 1, "trainer_offense": 1, "trainer_defense": 1, "trainer_tempo": 1}
+	if act >= 2 and int(roster[row].get("altar_used_act", 0)) < act: second["altar_enchant"] = 3
 	_strip_used(second, out)
 	out.append(_weighted_pick(second))
-	var third: Dictionary = {"training": 1, "rest": 1, "gamble": 1, "cross_class": 1, "shop_heavy": 1, "shop_cross": 1, "raid_supply": 2}
+	var third: Dictionary = {"training": 2, "rest": 2, "gamble": 2, "cross_class": 2, "raid_supply": 2, "mystery_item": 2, "shop_discount": 1, "event_tactical_drill": 1, "skill_trainer": 1}
 	var once: Array = roster[row].get("once_events", [])
-	if not once.has("event_forge_buff"): third["event_forge_buff"] = 1
-	if not once.has("event_apothecary"): third["event_apothecary"] = 1
+	if not once.has("event_forge_buff"): third["event_forge_buff"] = 2
+	if not once.has("event_apothecary"): third["event_apothecary"] = 2
+	if not once.has("event_war_horn"): third["event_war_horn"] = 2
+	if not once.has("event_field_medic"): third["event_field_medic"] = 2
 	_strip_used(third, out)
 	out.append(_weighted_pick(third))
 	return out
@@ -500,7 +502,7 @@ func choose_personal_event(row: int, event_id: String) -> bool:
 	if bool(ev.done) or not (ev.choices as Array).has(event_id) or not D.PERSONAL_EVENTS.has(event_id): return false
 	ev["picked"] = event_id
 	match event_id:
-		"shop_role", "shop_heavy", "shop_cross", "shop_high":
+		"shop_role", "shop_support", "shop_heavy", "shop_cross", "shop_high":
 			var offers: Array = _event_shop_offers(row, event_id)
 			if offers.is_empty(): _gold(row, 8); _finish_event(row, "无可售技能，改为获得 8 金")
 			else:
@@ -528,6 +530,26 @@ func choose_personal_event(row: int, event_id: String) -> bool:
 			var pb2: Dictionary = roster[row].get("perm_buffs", {"dmg": 0, "shield": 0, "heal": 0, "crit": 0.0})
 			pb2["shield"] = int(pb2.get("shield", 0)) + 5; pb2["heal"] = int(pb2.get("heal", 0)) + 5; roster[row]["perm_buffs"] = pb2
 			_remember_once(row, event_id); _finish_event(row, "本角色所有护盾类技能永久 +5 护盾，治疗类技能永久 +5 治疗")
+		"event_tactical_drill":
+			gifts_left = mini(5, gifts_left + 1); _gold(row, 4); var td_logs: Array[String] = gain_xp(row, 2)
+			_finish_event(row, "团队战术传授 +1，本角色 +4 金、+2 经验" + ("，" + "；".join(td_logs) if not td_logs.is_empty() else ""))
+		"event_war_horn":
+			var pb3: Dictionary = roster[row].get("perm_buffs", {"dmg": 0, "shield": 0, "heal": 0, "crit": 0.0})
+			pb3["crit"] = float(pb3.get("crit", 0.0)) + 0.06; roster[row]["perm_buffs"] = pb3
+			_remember_once(row, event_id); _finish_event(row, "本角色所有可暴击技能永久 +6％ 暴击率")
+		"event_relic_vault":
+			var vt: int = _act_max_tier(); var vid: String = _draw_role_item(row, vt)
+			if vid == "":
+				_gold(row, 8); _finish_event(row, "秘宝匣空空如也，获得 8 金")
+			else:
+				var vmsg: String = _grant_reward(row, vid, maxi(vt, int(D.ITEMS[vid].get("min_tier", 0))))
+				_finish_event(row, vmsg if vmsg != "" else ("秘宝匣开启：习得「%s」" % str(D.ITEMS[vid].name)))
+		"event_field_medic":
+			roster[row]["max_hp_bonus"] = int(roster[row].max_hp_bonus) + 140
+			var pb4: Dictionary = roster[row].get("perm_buffs", {"dmg": 0, "shield": 0, "heal": 0, "crit": 0.0})
+			pb4["shield"] = int(pb4.get("shield", 0)) + 8; pb4["heal"] = int(pb4.get("heal", 0)) + 8; roster[row]["perm_buffs"] = pb4
+			if revive_coins < D.REVIVE_COINS: revive_coins += 1
+			_remember_once(row, event_id); _finish_event(row, "永久 +140 生命、护盾/治疗技能 +8，并回复 1 颗复活币")
 		"shop_discount":
 			_gold(row, 4); roster[row]["discount"] = true; roster[row]["free_reroll"] = true; roll_shop(row); _finish_event(row, "获得 4 金，本轮研习 6 折并免费刷新")
 		"training":
@@ -664,6 +686,14 @@ func _event_shop_offers(row: int, kind: String) -> Array:
 		match kind:
 			"shop_role":
 				if sz > 2 or artifact or str(def.pool_role) != role: continue
+			"shop_support":
+				if sz > 2 or artifact: continue
+				var support: bool = str(def.category) in ["ARMOR", "TOTEM", "TACTIC"]
+				for tg: Variant in def.get("tags", []):
+					if ["护盾", "治疗", "再生", "加速", "充能", "减益", "光环"].has(str(tg)): support = true
+				for k: String in ["t_shield", "t_heal", "t_charge", "t_buff", "t_bonus"]:
+					if def.has(k): support = true
+				if not support: continue
 			"shop_heavy":
 				if sz < 2: continue
 			"shop_cross":
@@ -774,7 +804,7 @@ func auto_finish_row_event(row: int) -> void:
 	if row < 0 or row >= D.ROWS or row >= personal_events.size() or bool(personal_events[row].get("done", false)): return
 	var ev: Dictionary = personal_events[row]
 	if str(ev.get("picked", "")) == "":
-		for id: String in ["shop_role", "trainer_offense", "trainer_defense", "trainer_tempo", "skill_trainer", "class_mentor", "shop_heavy", "shop_cross", "shop_high", "blacksmith", "altar_enchant", "raid_supply", "event_forge_buff", "event_apothecary", "training", "mystery_item", "shop_discount", "gamble", "rest", "cross_class"]:
+		for id: String in ["shop_role", "shop_high", "altar_enchant", "class_mentor", "trainer_offense", "trainer_defense", "trainer_tempo", "skill_trainer", "shop_support", "blacksmith", "event_relic_vault", "shop_heavy", "shop_cross", "event_field_medic", "event_war_horn", "event_forge_buff", "event_apothecary", "raid_supply", "event_tactical_drill", "training", "mystery_item", "shop_discount", "gamble", "rest", "cross_class"]:
 			if (ev.choices as Array).has(id):
 				if choose_personal_event(row, id): break
 		if not bool(ev.get("done", false)) and str(ev.get("picked", "")) == "" and not (ev.choices as Array).is_empty():
