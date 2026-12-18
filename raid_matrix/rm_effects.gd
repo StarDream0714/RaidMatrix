@@ -440,7 +440,7 @@ static func _exec_fx(sim: RefCounted, item: Dictionary, hero: Dictionary, fx: Di
 	if fx.has("break_ult") and _ult_casting(sim):
 		sim.apply_boss_interrupt(int(fx.break_ult), str(hero.get("name", "")), hero)
 		if float(fx.get("expose_ult", 0.0)) > 0.0: sim.boss["exposed_t"] = maxf(float(sim.boss.get("exposed_t", 0.0)), float(fx.get("expose_ult", 0.0)))
-	if fx.has("freeze_norm"): _freeze_slot(sim, false, true, float(fx.freeze_norm))
+	if fx.has("freeze_norm"): _freeze_slot(sim, hero, false, true, float(fx.freeze_norm))
 	if fx.has("slow_norm"):
 		var ss: Dictionary = sim.pick_boss_slot(false, true)
 		if not ss.is_empty(): ss["slow_t"] = maxf(float(ss.get("slow_t", 0.0)), float(fx.slow_norm))
@@ -468,9 +468,9 @@ static func _affect(sim: RefCounted, item: Dictionary, dir: String, charge: floa
 	for a in sim.get_adjacent_items(item, dir):
 		if charge > 0.0: sim.charge_item(a, val_chg(item, charge), item)
 		if haste > 0.0: sim.haste_item(a, haste, item)
-static func _freeze_slot(sim: RefCounted, prefer_ult: bool, normal_only: bool, sec: float) -> void:
+static func _freeze_slot(sim: RefCounted, hero: Dictionary, prefer_ult: bool, normal_only: bool, sec: float) -> void:
 	var s: Dictionary = sim.pick_boss_slot(prefer_ult, normal_only)
-	if not s.is_empty(): sim.apply_boss_freeze(s, sec)
+	if not s.is_empty(): sim.apply_boss_freeze(s, sec, hero)
 static func _dot(h: Dictionary, key: String, n: int) -> void:
 	if not h.is_empty() and not h.get("downed", false): h[key] = int(h.get(key, 0)) + n
 static func _hit_all(sim: RefCounted, dmg: float, actor: String, skill: String, burn: int = 0, poison: int = 0) -> void:
@@ -498,7 +498,7 @@ static func execute_item(sim: RefCounted, item: Dictionary, hero: Dictionary, al
 			if not low.is_empty(): sim.heal_hero(low, val_def(item, "t_heal", 110.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0), hero, item)
 			_add(item, "live_heal", 8.0)
 		"item_frost_hammer":
-			if _cond(item) == "BOSS_NORMAL_CD_GTE_80": _freeze_slot(sim, false, true, 2.0)
+			if _cond(item) == "BOSS_NORMAL_CD_GTE_80": _freeze_slot(sim, hero, false, true, 2.0)
 			else: sim.apply_boss_interrupt(1, str(hero.get("name", "")), hero); _hit(sim, hero, item, 60.0)
 		"item_resolve_emblem":
 			var rs: float = val_def(item, "t_shield", 60.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0)
@@ -507,14 +507,14 @@ static func execute_item(sim: RefCounted, item: Dictionary, hero: Dictionary, al
 			if not below.is_empty() and not below.get("downed", false): sim.add_hero_shield(below, rs * 35.0 / 60.0, item)
 			_add(item, "live_shield", 8.0)
 		"item_frost_banner":
-			_freeze_slot(sim, false, true, 2.0); _affect(sim, item, "DOWN", 0.0, val_chg(item, 2.0))
+			_freeze_slot(sim, hero, false, true, 2.0); _affect(sim, item, "DOWN", 0.0, val_chg(item, 2.0))
 		"item_taunt_roar":
 			sim._taunt_counter += 1; hero["taunt_seq"] = sim._taunt_counter; hero["taunt_t"] = 6.5; sim.add_hero_shield(hero, val_def(item, "t_shield", 100.0), item)
 		"item_armor_dagger":
 			var crit: bool = roll_crit(sim, item, hero); _hit(sim, hero, item, 38.0)
 			if crit: _add(item, "live_dmg", 8.0); _add(item, "live_crit", 0.05); _affect(sim, item, "RIGHT", 0.5)
 		"item_frost_bolt":
-			_hit(sim, hero, item, 45.0); _freeze_slot(sim, true, false, 1.5)
+			_hit(sim, hero, item, 45.0); _freeze_slot(sim, hero, true, false, 1.5)
 		"item_flame_catalyst":
 			var burn: int = int(sim.boss.get("burn", 0))
 			if burn > 0: sim.deal_boss_damage(hero, float(burn), item, _name(item))
@@ -577,7 +577,7 @@ static func execute_item(sim: RefCounted, item: Dictionary, hero: Dictionary, al
 			_affect(sim, item, "UP", 0.0, val_chg(item, 2.5)); _affect(sim, item, "DOWN", 0.0, val_chg(item, 2.5))
 		"item_glacier_mace":
 			_hit(sim, hero, item, 50.0, 1.4 if float(hero.get("shield", 0.0)) >= 200.0 else 1.0)
-			_freeze_slot(sim, false, true, 1.2)
+			_freeze_slot(sim, hero, false, true, 1.2)
 		"item_spike_bulwark":
 			var sb_sh: float = val_def(item, "t_shield", 80.0) * (crit_mult(hero) if roll_crit(sim, item, hero) else 1.0)
 			sim.add_hero_shield(hero, sb_sh, item)
@@ -832,7 +832,7 @@ static func apply_enchant_on_trigger(sim: RefCounted, item: Dictionary, hero: Di
 			for dir in ["LEFT", "RIGHT", "UP", "DOWN"]:
 				for a in sim.get_adjacent_items(item, dir): sim.haste_item(a, val, item)
 		"icy":
-			_freeze_slot(sim, false, true, val)
+			_freeze_slot(sim, hero, false, true, val)
 
 ## 首领技能成长：实时伤害 = 基础 + 本次战斗累计 live_dmg；层数同理。
 static func boss_skill_dmg(sk: Dictionary, base: float) -> float:

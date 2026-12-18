@@ -14,22 +14,29 @@ static func run_prep_for_ai(run: RefCounted, ai_rows: Array) -> void:
 static func auto_handle_personal_events(run: RefCounted, ai_rows: Array) -> void:
 	var start_node: int = int(run.node_idx)
 	for row: int in ai_rows:
-		if str(run.phase) != "personal_event" or int(run.node_idx) != start_node:
+		if not _in_event_node(run, start_node):
 			break
 		if not _valid(run, row) or row >= run.personal_events.size():
 			continue
 		_auto_event(run, row)
 
+## 仅当前奇遇节点内有效；事件结算可能触发 _advance_next_node，绝不再动新节点。
+static func _in_event_node(run: RefCounted, node_idx: int) -> bool:
+	return str(run.phase) == "personal_event" and int(run.node_idx) == node_idx
+
 ## 事件阶段完整收尾：选择遭遇 → 解析子选择（商店/导师/祭坛）→ 保证不卡死。
 static func _auto_event(run: RefCounted, row: int) -> void:
+	var node_idx: int = int(run.node_idx)
 	var ev: Dictionary = run.personal_events[row]
 	if bool(ev.get("done", false)): return
 	if str(ev.get("picked", "")) == "":
 		for id: String in EVENT_PRIORITY:
 			if (ev.choices as Array).has(id) and run.choose_personal_event(row, id): break
+		if not _in_event_node(run, node_idx): return
 		ev = run.personal_events[row]
 		if not bool(ev.get("done", false)) and str(ev.get("picked", "")) == "" and not (ev.choices as Array).is_empty():
 			run.choose_personal_event(row, str(ev.choices[0]))
+			if not _in_event_node(run, node_idx): return
 			ev = run.personal_events[row]
 	if bool(ev.get("done", false)): return
 	var sk: String = str(ev.get("sub_kind", "")); var opts: Array = ev.get("sub_options", [])
@@ -45,7 +52,7 @@ static func _auto_event(run: RefCounted, row: int) -> void:
 			if run.choose_personal_sub(row, int(u)): return
 	elif sk == "cross_class":
 		if not opts.is_empty() and run.choose_personal_sub(row, 0): return
-	if not bool(run.personal_events[row].get("done", false)) and str(run.personal_events[row].get("sub_kind", "")) != "":
+	if _in_event_node(run, node_idx) and not bool(run.personal_events[row].get("done", false)) and str(run.personal_events[row].get("sub_kind", "")) != "":
 		run.leave_personal_event(row)
 
 ## 事件商店：优先买得起的同阶升级与缺口技能，买不动后离开，避免长期停留。

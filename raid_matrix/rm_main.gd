@@ -1,5 +1,5 @@
 extends Control
-## Raid Matrix 主控 v0.4：52px 顶栏（左进度/复活币/战术传授，中唯一卖卡落点，右功能键）+ 1244×132 剧场 + 右上角开战/DPS 舞台
+## Raid Matrix 主控 v0.5：52px 顶栏（左进度/复活币/战术传授，中唯一卖卡落点，右功能键）+ 1244×132 剧场 + 右上角开战/DPS 舞台
 ## + 全宽大巴扎遭遇舞台（奇遇期可自由开合背包）+ 全套音频（rm_audio.gd 4 场景 BGM / 28 SFX / 三通道音量）。
 
 ## 商店/事件/掉落/祭坛技能卡：与下方 4×8 同款扁平卡；悬停由 Main 的 _tip 统一驱动悬浮窗，右键发射 right_clicked 开检视。
@@ -17,6 +17,7 @@ class ShopSlot extends Control:
 	var note: String = ""
 	var note_col: Color = Color("#E11D48")
 	var _pressed: bool = false
+	var _armed: bool = false
 	var _press_pos: Vector2 = Vector2.ZERO
 
 	func _ready() -> void:
@@ -49,10 +50,12 @@ class ShopSlot extends Control:
 			if mb.pressed:
 				if mb.double_click:
 					_pressed = false
-					if not disabled:
+					if _armed and not disabled:
+						_armed = false
 						double_clicked.emit()
 					return
 				_pressed = true
+				_armed = true
 				_press_pos = mb.position
 				single_clicked.emit()
 			elif _pressed:
@@ -60,6 +63,7 @@ class ShopSlot extends Control:
 		elif ev is InputEventMouseMotion and _pressed:
 			if drag_enabled and not offer.is_empty() and not disabled and (ev as InputEventMouseMotion).position.distance_to(_press_pos) >= 10.0:
 				_pressed = false
+				_armed = false
 				drag_started.emit(self)
 
 ## 大巴扎式大卡片（3 选 1 奇遇 / 导师 4 阶天赋）：语义色条 + 标题 + 标签 + 自动换行正文 + 角标。
@@ -94,7 +98,7 @@ class BigCard extends Control:
 			if btn == MOUSE_BUTTON_RIGHT:
 				accept_event()
 				right_clicked.emit()
-			elif btn == MOUSE_BUTTON_LEFT and enabled:
+			elif btn == MOUSE_BUTTON_LEFT and enabled and not (ev as InputEventMouseButton).double_click:
 				accept_event()
 				clicked.emit()
 
@@ -154,8 +158,7 @@ const SLOT_SIZES: Dictionary = {
 }
 const SPEED_LABELS: Array[String] = ["暂停", "1×", "2×", "3×"]
 const ENCOUNTER_PHASES: Array[String] = ["personal_event", "boss_drop"]
-const HERO_SHORT: Array[String] = ["铁壁骑士", "狂战先锋", "星火秘术师", "圣泉牧师"]
-const HERO_DROP_NAMES: Array[String] = ["铁壁", "狂战", "星火", "圣泉"]
+
 const TAG_NAMES: Dictionary = {"OFFENSE": "攻伐", "DEFENSE": "壁垒", "TEMPO": "节律"}
 const LOG_COLORS: Dictionary = {"FATAL_HIT": R.RED, "BREAK": R.GOLD, "BOSS_BROKEN": R.GOLD, "BOSS_ULT": R.BURN, "ENRAGE": R.BURN, "TAUNT": R.CYAN, "DISPEL": R.GREEN}
 const LOG_SFX: Dictionary = {"FATAL_HIT": "shatter", "BOSS_BROKEN": "boss_break"}
@@ -725,6 +728,7 @@ func _on_restart() -> void:
 		_encounter_sig = ""
 		net.in_lobby = false
 		run.new_run(-1)
+		run.selected_row = clampi(net.my_row(), 0, D.ROWS - 1)
 		_after_phase_change()
 		_reset_battle_state()
 		_status("房主已重新开局", false)
@@ -739,6 +743,7 @@ func _on_restart() -> void:
 	_ev_row = -1
 	_encounter_sig = ""
 	run.new_run(-1)
+	run.selected_row = _picked_row
 	_after_phase_change()
 	_reset_battle_state()
 	_status("已重新开局", false)
@@ -784,7 +789,7 @@ func _build_upper() -> void:
 	_ev_stage_box.add_child(ev_h)
 	_ev_stage_lbl = _label("", 15, R.TEXT, 600, true)
 	ev_h.add_child(_ev_stage_lbl)
-	_ev_auto_btn = _btn("其余角色自动选", "gold", 40.0)
+	_ev_auto_btn = _btn("未完成角色自动选", "gold", 40.0)
 	_ev_auto_btn.add_theme_font_size_override("font_size", 15)
 	_ev_auto_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
 	_ev_auto_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -799,7 +804,7 @@ func _build_upper() -> void:
 	_build_combat()
 	_combat.visible = false
 
-## 奇遇 / 首领掉落阶段：简洁提示 + （SOLO_ALL 奇遇期）「其余角色自动选」快捷按钮。
+## 奇遇 / 首领掉落阶段：简洁提示 + （SOLO_ALL 奇遇期）「未完成角色自动选」快捷按钮。
 func _refresh_ev_stage() -> void:
 	if _ev_stage_lbl == null:
 		return
@@ -980,6 +985,10 @@ func _refresh_encounter() -> void:
 	else:
 		var d: Dictionary = run.boss_drop
 		sig = "%s|%d|%d|%s|%s" % [phase, int(run.node_idx), int(run.selected_row), str(d.get("item_id", "")), str(d.get("tier", 0))]
+	if _ev_row >= 0 and phase == "personal_event":
+		sig += str(run.roster[_ev_row].hero_id)
+		if run.personal_events[_ev_row].get("sub_kind") == "trainer":
+			sig += str(run.row_items(_ev_row))
 	if sig != _encounter_sig:
 		_encounter_sig = sig
 		_build_encounter_content()
@@ -1062,7 +1071,7 @@ func _add_enc_status(parent: Node) -> void:
 	sp.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(sp)
-	_enc_status = _label(_status_txt, 12, R.RED if _status_err else R.MUTED, 500, true)
+	_enc_status = _label(_status_txt, 16, R.RED if _status_err else R.TEXT, 700, true)
 	parent.add_child(_enc_status)
 
 func _build_event_side(box: Node, row: int) -> void:
@@ -1071,7 +1080,7 @@ func _build_event_side(box: Node, row: int) -> void:
 		v.add_child(_label("本轮奇遇已全部完成", 15, R.MUTED, 700, true))
 		return
 	var info: Dictionary = run.roster[row]
-	v.add_child(_label("个人奇遇 · %d号 %s" % [row + 1, HERO_SHORT[clampi(row, 0, 3)]], 16, R.TEXT, 700))
+	v.add_child(_label("个人奇遇 · %d号 %s" % [row + 1, _hero_name(row)], 16, R.TEXT, 700))
 	v.add_child(_label("Lv.%d · %d金" % [int(info.get("level", 1)), int(info.get("gold", 0))], 14, R.GOLD, 700))
 	var solo_all: bool = net.mode == Net.Mode.SOLO_ALL
 	if solo_all:
@@ -1090,9 +1099,6 @@ func _build_event_side(box: Node, row: int) -> void:
 			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			b.pressed.connect(_on_event_tab.bind(r))
 			grid.add_child(b)
-	if solo_all or net.mode == Net.Mode.HOST:
-		var auto := _enc_action(v, "其余角色自动选", "gold", func() -> void: _dispatch_action({"type": "personal_auto_rest"}), true)
-		auto.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	else:
 		v.add_child(_label("我操控的角色" if _row_controllable(row) else "等待其他真人队员…", 12, R.CYAN.darkened(0.25), 600, true))
 	_add_enc_status(v)
@@ -1287,6 +1293,16 @@ func _enc_trainer(right: Node, ev: Dictionary, row: int) -> void:
 			card.badge = "▲ 升阶 %s→%s" % [D.TIER_NAMES[cur], D.TIER_NAMES[mini(cur + 1, 3)]]
 			card.badge_col = R.BUFF_RING
 		card.hint = "单击升阶（免费）" if up else "单击习得（免费）"
+		if sid in ["skill_caster_inferno", "skill_caster_arcane_echo", "skill_steel_honing", "skill_snowstorm", "skill_melee_bloodlust", "skill_melee_parry_stance"]:
+			var category := "SPELL" if sid.begins_with("skill_caster_") else "WEAPON"
+			var count := 0
+			for it in run.row_items(row):
+				var item: Dictionary = D.ITEMS[it.item_id]
+				if item.category != category: continue
+				if sid == "skill_caster_inferno" and not E.item_has_native_dmg(it.item_id): continue
+				if sid == "skill_caster_arcane_echo" and item.trigger_mode != "CD": continue
+				count += 1
+			card.hint += " · 当前装备匹配 %d 件" % count
 		card.enabled = can
 		card.custom_minimum_size = Vector2(0.0, 232.0)
 		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1393,7 +1409,7 @@ func _build_drop_side(box: Node) -> void:
 		grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		v.add_child(grid)
 		for r: int in D.ROWS:
-			var b := _btn("给%d号·%s" % [r + 1, HERO_DROP_NAMES[r]], "primary" if r == int(run.selected_row) else "ghost", 32.0)
+			var b := _btn("给%d号·%s" % [r + 1, _hero_name(r).left(2)], "primary" if r == int(run.selected_row) else "ghost", 32.0)
 			b.add_theme_font_size_override("font_size", 13)
 			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			b.pressed.connect(func() -> void: _dispatch_action({"type": "boss_drop_assign", "row": r}))
@@ -1620,6 +1636,11 @@ func _exec_action(peer_id: int, action: Dictionary) -> void:
 	var merged_before: int = int(run.last_merged_uid)
 	var ok: bool = false
 	var msg: String = ""
+	# 保留点击时的事件引用，最后一人结算后事件表会立即换成下一轮。
+	var event_row: int = int(action.get("row", -1))
+	var event: Dictionary = run.personal_events[event_row] if event_row >= 0 and event_row < run.personal_events.size() else {}
+	if net.mode == Net.Mode.SOLO_ALL and run.phase == "personal_event" and action.has("row") and event_row != _ev_row:
+		return
 	match kind:
 		"sell":
 			var uid: int = int(action.get("uid", -1))
@@ -1655,24 +1676,19 @@ func _exec_action(peer_id: int, action: Dictionary) -> void:
 			var it3: Dictionary = run.find_item(uid3)
 			ok = not it3.is_empty() and _can_act_row(peer_id, int(it3.get("owner_row", it3.get("row", -1)))) and run.set_item_condition(uid3, str(action.get("cond", "")))
 			msg = "已切换触发条件" if ok else "无法切换触发条件"
-		"personal_event":
-			var pr: int = int(action.get("row", -1))
-			if _can_act_row(peer_id, pr):
-				ok = run.choose_personal_event(pr, str(action.get("event_id", "")))
+		"personal_event", "personal_sub":
+			if _can_act_row(peer_id, event_row):
+				if kind == "personal_event":
+					ok = run.choose_personal_event(event_row, str(action.get("event_id", "")))
+				else:
+					ok = run.choose_personal_sub(event_row, action.get("pick"))
 				if ok:
-					msg = _event_result_text(pr)
-				_after_phase_change()
-		"personal_sub":
-			var pr2: int = int(action.get("row", -1))
-			if _can_act_row(peer_id, pr2):
-				ok = run.choose_personal_sub(pr2, action.get("pick"))
-				if ok:
-					msg = _event_result_text(pr2)
-				_after_phase_change()
+					msg = _done_msg(event_row, event)
+					_after_phase_change()
 		"personal_auto_rest":
-			if peer_id == net.local_peer_id or net.mode == Net.Mode.SOLO_ALL:
-				for r: int in D.ROWS:
-					run.auto_finish_row_event(r)
+			if net.mode == Net.Mode.SOLO_ALL and run.phase == "personal_event":
+				AI.auto_handle_personal_events(run, range(D.ROWS))
+				msg = "上一轮剩余奇遇已由 AI 处理"
 				_after_phase_change()
 				ok = true
 		"boss_drop_assign":
@@ -1722,7 +1738,7 @@ func _exec_action(peer_id: int, action: Dictionary) -> void:
 						cid = str(copts[cp].get("item_id", ""))
 				ok = run.pick_cross_class_at(cr, cp, int(action.get("to_row", -1)), int(action.get("to_col", 0)))
 				if ok:
-					msg = _event_result_text(cr)
+					msg = _done_msg(cr, event)
 					if msg == "" and cid != "":
 						msg = "已习得跨职技能「%s」" % str(D.ITEMS.get(cid, {}).get("name", cid))
 					if int(run.last_merged_uid) >= 0:
@@ -1734,46 +1750,28 @@ func _exec_action(peer_id: int, action: Dictionary) -> void:
 				_after_phase_change()
 			else:
 				msg = "该行不由你操控"
-		"buy_event_offer":
-			var er: int = int(action.get("row", -1))
-			var ei: int = int(action.get("offer", -1))
-			if _can_act_row(peer_id, er):
-				var eopts: Array = run.personal_events[er].get("sub_options", []) if er >= 0 and er < run.personal_events.size() else []
-				var eo: Dictionary = eopts[ei] if ei >= 0 and ei < eopts.size() else {}
-				var eid: String = str(eo.get("item_id", ""))
-				ok = eid != "" and run.buy_event_offer(er, ei)
-				if ok:
-					msg = "已研习「%s」" % str(D.ITEMS.get(eid, {}).get("name", eid))
-					if int(run.last_merged_uid) >= 0:
-						board.flash_item(int(run.last_merged_uid))
-					if bool(run.last_overflowed):
-						board.toggle_backpack(1)
-				else:
-					msg = str(run.status_msg) if str(run.status_msg) != "" else "金币不足，或技能轴与技能书均无空位"
-			else:
+		"buy_event_offer", "buy_event_offer_at":
+			var index: int = int(action.get("offer", -1))
+			var options: Array = event.get("sub_options", [])
+			if not _can_act_row(peer_id, event_row):
 				msg = "该行不由你操控"
-		"buy_event_offer_at":
-			var br: int = int(action.get("row", -1))
-			var bi: int = int(action.get("offer", -1))
-			if _can_act_row(peer_id, br):
-				var bopts: Array = run.personal_events[br].get("sub_options", []) if br >= 0 and br < run.personal_events.size() else []
-				var bo: Dictionary = bopts[bi] if bi >= 0 and bi < bopts.size() else {}
-				var bid: String = str(bo.get("item_id", ""))
-				ok = bid != "" and run.buy_event_offer_at(br, bi, int(action.get("to_row", -1)), int(action.get("to_col", 0)))
-				if ok:
-					msg = "已研习「%s」" % str(D.ITEMS.get(bid, {}).get("name", bid))
-					if int(run.last_merged_uid) >= 0:
-						board.flash_item(int(run.last_merged_uid))
-					if bool(run.last_overflowed):
-						board.toggle_backpack(1)
+			elif index >= 0 and index < options.size() and event.get("sub_kind") == "shop_visit":
+				var id: String = options[index].get("item_id", "")
+				if id.is_empty(): return
+				if kind == "buy_event_offer":
+					ok = run.buy_event_offer(event_row, index)
 				else:
-					msg = str(run.status_msg) if str(run.status_msg) != "" else "金币不足，或无法放到该位置"
-			else:
-				msg = "该行不由你操控"
+					ok = run.buy_event_offer_at(event_row, index, int(action.get("to_row", -1)), int(action.get("to_col", 0)))
+				if ok:
+					msg = "%s：已研习「%s」" % [_hero_tag(event_row), D.ITEMS[id].name]
+					if run.last_merged_uid >= 0: board.flash_item(run.last_merged_uid)
+					if run.last_overflowed: board.toggle_backpack(1)
+				else:
+					msg = run.status_msg if run.status_msg != "" else "金币不足或没有可用位置"
 		"reroll_event_shop":
 			var rr_row: int = int(action.get("row", -1))
 			if _can_act_row(peer_id, rr_row):
-				var rev: Dictionary = run.personal_events[rr_row] if rr_row >= 0 and rr_row < run.personal_events.size() else {}
+				var rev: Dictionary = event
 				var rcost: int = int(rev.get("reroll_cost", D.REROLL_COST))
 				ok = run.reroll_event_shop(rr_row)
 				msg = ("已刷新「%s」货架" % str(D.PERSONAL_EVENTS.get(str(rev.get("shop_kind", "")), {}).get("name", "商店"))) if ok else ("刷新次数已用完，或金币不足（需 %d 金）" % rcost)
@@ -1782,7 +1780,7 @@ func _exec_action(peer_id: int, action: Dictionary) -> void:
 		"reroll_event_trainer":
 			var rt_row: int = int(action.get("row", -1))
 			if _can_act_row(peer_id, rt_row):
-				var rev2: Dictionary = run.personal_events[rt_row] if rt_row >= 0 and rt_row < run.personal_events.size() else {}
+				var rev2: Dictionary = event
 				var tid2: String = str(rev2.get("trainer_id", ""))
 				var tname: String = str(D.TRAINERS.get(tid2, {}).get("name", D.PERSONAL_EVENTS.get(tid2, {}).get("name", "导师")))
 				ok = run.reroll_event_trainer(rt_row)
@@ -1794,7 +1792,7 @@ func _exec_action(peer_id: int, action: Dictionary) -> void:
 			if _can_act_row(peer_id, lr):
 				ok = run.leave_personal_event(lr)
 				if ok:
-					msg = _event_result_text(lr)
+					msg = _done_msg(lr, event)
 					_after_phase_change()
 				else:
 					msg = "无法离开当前奇遇"
@@ -1836,13 +1834,15 @@ func _action_sfx(kind: String, action: Dictionary, merged_before: int) -> void:
 		"personal_event":
 			_play_sfx("click")
 
-func _event_result_text(row: int) -> String:
-	if row < 0 or row >= run.personal_events.size():
-		return ""
-	var ev: Dictionary = run.personal_events[row]
-	if not bool(ev.get("done", false)):
-		return ""
-	return str(ev.get("result_text", ""))
+func _hero_name(row: int) -> String:
+	return D.HEROES[run.roster[row].hero_id].name
+
+func _hero_tag(row: int) -> String:
+	return "%d号%s" % [row + 1, _hero_name(row).left(2)]
+
+func _done_msg(row: int, event: Dictionary) -> String:
+	var result: String = event.get("result_text", "")
+	return "" if result == "" else "%s：%s" % [_hero_tag(row), result]
 
 func _can_act_row(peer_id: int, row: int) -> bool:
 	if net.mode == Net.Mode.SOLO_ALL:
@@ -1865,6 +1865,7 @@ func _on_solo_chosen(full_control: bool, picked_row: int) -> void:
 	_ev_row = -1
 	_encounter_sig = ""
 	run.new_run(-1)
+	run.selected_row = _picked_row
 	_after_phase_change()
 	_reset_battle_state()
 	_status("", false)
@@ -1897,6 +1898,7 @@ func _on_lan_start() -> void:
 	_has_active_run = true
 	if fresh:
 		run.new_run(-1)
+		run.selected_row = clampi(net.my_row(), 0, D.ROWS - 1)
 	var phase: String = str(run.phase)
 	if phase == "personal_event":
 		net.in_lobby = false

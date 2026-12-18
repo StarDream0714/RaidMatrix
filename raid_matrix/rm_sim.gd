@@ -102,10 +102,13 @@ func swap_rows(r1: int, r2: int) -> bool:
 	for it in items: it["row"] = r2 if int(it.row) == r1 else (r1 if int(it.row) == r2 else int(it.row))
 	return true
 func get_adjacent_items(item: Dictionary, dir: String) -> Array[Dictionary]:
+	return adjacent_in(items, item, dir)
+
+static func adjacent_in(board: Array, item: Dictionary, dir: String) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	if item.is_empty(): return out
 	var r: int = int(item.get("row", -1)); var c: int = int(item.get("col", 0)); var s: int = int(item.get("size", 1))
-	for it in items:
+	for it in board:
 		var ic: int = int(it.col); var ie: int = ic + int(it.size); var ir: int = int(it.row)
 		var hit: bool = (dir == "LEFT" and ir == r and ie == c) or (dir == "RIGHT" and ir == r and ic == c + s) or (dir == "UP" and ir == r - 1 and ic < c + s and c < ie) or (dir == "DOWN" and ir == r + 1 and ic < c + s and c < ie)
 		if int(it.uid) != int(item.get("uid", -2)) and hit: out.append(it)
@@ -236,7 +239,7 @@ func deal_hero_damage(hero: Dictionary, raw_dmg: float, actor_name: String, skil
 		absorbed = minf(float(hero.shield), float(dmg) * 2.0); hp_loss = maxf(0.0, float(dmg) - absorbed * 0.5)
 	hero["shield"] = float(hero.shield) - absorbed; hero["tank_absorbed"] = int(hero.tank_absorbed) + int(absorbed)
 	hero["hp"] = maxf(0.0, float(hero.hp) - hp_loss); hero["hit_flash"] = 0.25
-	emit_fx({"kind": "dmg_num", "target": "hero", "row": int(hero.row), "val": dmg, "shield": int(absorbed), "is_exec": is_execute})
+	emit_fx({"kind": "dmg_num", "target": "hero", "row": int(hero.row), "val": hp_loss, "shield": int(absorbed), "is_exec": is_execute})
 	E.on_hero_attacked(self, hero)
 	if float(hero.hp) <= 0.0 and not bool(hero.downed):
 		hero["downed"] = true
@@ -378,6 +381,9 @@ func _charge_hero_cd(hero: Dictionary, sec: float, count: int = 0) -> void:
 	for it in items:
 		if int(it.row) != int(hero.get("row", -1)) or float(it.get("freeze_t", 0.0)) > 0.0: continue
 		if str(D.ITEMS[it.item_id].trigger_mode) == "CD" and float(it.get("current_cd", 0.0)) < _eff_cd(it) - 1e-9: pool.append(it)
+	if count <= 0:
+		for it in pool: it["current_cd"] = float(it.get("current_cd", 0.0)) + sec
+		return
 	while count > 0 and not pool.is_empty():
 		var idx: int = rng.randi_range(0, pool.size() - 1)
 		pool[idx]["current_cd"] = float(pool[idx].get("current_cd", 0.0)) + sec
@@ -403,12 +409,16 @@ func haste_item(target: Dictionary, sec: float, from_item: Dictionary) -> void:
 	if hf_t >= 0 and _cap(th, "hflow", 6): _charge_hero_cd(th, D.skill_val("skill_haste_flow", hf_t, "v1"), 1)
 	_link_fx(from_item, target, YELLOW, sec)
 	E.on_item_charged(self, target)
-func apply_boss_freeze(slot: Dictionary, sec: float) -> void:
+func apply_boss_freeze(slot: Dictionary, sec: float, hero: Dictionary = {}) -> void:
 	if slot.is_empty() or sec <= 0.0: return
 	if bool(slot.get("is_ultimate", false)):
 		if not bool(slot.get("casting", false)): return
 		slot["freeze_accum_ult"] = float(slot.get("freeze_accum_ult", 0.0)) + sec
-		while float(slot.freeze_accum_ult) >= 1.5 - 1e-9 and bool(slot.casting): slot["freeze_accum_ult"] = float(slot.freeze_accum_ult) - 1.5; apply_boss_interrupt(1, "冻结")
+		var actor: String = str(hero.get("name", ""))
+		if actor == "": actor = "冻结"
+		while float(slot.freeze_accum_ult) >= 1.5 - 1e-9 and bool(slot.casting):
+			slot["freeze_accum_ult"] = float(slot.freeze_accum_ult) - 1.5
+			if apply_boss_interrupt(1, actor, hero): break
 		return
 	if float(slot.get("thaw_immunity_t", 0.0)) > 0.0: return
 	slot["freeze_t"] = maxf(float(slot.get("freeze_t", 0.0)), sec)
@@ -423,7 +433,7 @@ func apply_boss_interrupt(pips: int, actor_name: String, actor_hero: Dictionary 
 		if left > 0: return false
 		s["casting"] = false; s["cast_rem"] = 0.0; s["current_cd"] = 0.0; s["freeze_accum_ult"] = 0.0; boss["exposed_t"] = D.EXPOSED_DURATION
 		if boss_has_talent("bt_adapt"): boss["adapt_stacks"] = mini(6, int(boss.adapt_stacks) + 1)
-		emit_fx({"kind": "boss_exposed", "skill": str(s.id), "name": str(s.name), "sec": D.EXPOSED_DURATION})
+		emit_fx({"kind": "boss_exposed", "skill": str(s.id), "name": str(s.name), "sec": D.EXPOSED_DURATION, "actor": actor_name})
 		log_event(actor_name, str(boss.name), "BOSS_BROKEN", "%s 打断 %s 的「%s」，首领破绽 %.1f 秒" % [actor_name, str(boss.name), str(s.name), D.EXPOSED_DURATION])
 		var bp_t: int = hero_skill_tier(actor_hero, "skill_breaker_pro")
 		if bp_t >= 0:

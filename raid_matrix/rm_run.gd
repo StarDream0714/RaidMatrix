@@ -4,6 +4,7 @@ extends RefCounted
 const D := preload("res://raid_matrix/rm_data.gd")
 const Sim := preload("res://raid_matrix/rm_sim.gd")
 const Bag := preload("res://raid_matrix/rm_bag.gd")
+const AI := preload("res://raid_matrix/rm_ai.gd")
 const SHOP_OFFERS := 4
 const ACT_GIFTS := 3
 const GIFT_LIMIT_MSG := "本幕战术传授次数已用完（每幕限 3 次）"
@@ -251,11 +252,20 @@ func _ext_track_cols(use_next_act_cols: bool) -> Array[int]:
 func preview_external_drop(owner_row: int, item_id: String, tier: int, to_row: int, to_col: int, use_next_act_cols: bool = false) -> Dictionary:
 	if not D.ITEMS.has(item_id): return {"ok": false}
 	var tmp: Dictionary = Bag.make_item(-999, item_id, -1, 0, tier, owner_row)
-	if to_row == -1: return Bag.solve_track(stash_of(owner_row), 0, D.STASH_SLOTS - 1, tmp, to_col)
-	if to_row >= 0 and to_row < D.ROWS:
-		var cols: Array[int] = _ext_track_cols(use_next_act_cols)
-		if not cols.is_empty(): return Bag.solve_track(row_items(to_row), cols[0], cols[cols.size() - 1], tmp, to_col)
-	return {"ok": false}
+	return _preview_track(tmp, to_row, to_col, _ext_track_cols(use_next_act_cols))
+
+func _preview_track(it: Dictionary, row: int, col: int, cols: Array[int]) -> Dictionary:
+	if row == -1:
+		var bag := Bag.solve_track(stash_of(it.owner_row), 0, D.STASH_SLOTS - 1, it, col)
+		if not bag.get("overflow", []).is_empty(): return {"ok": false}
+		return bag
+	if row < 0 or row >= D.ROWS or cols.is_empty(): return {"ok": false}
+	var res := Bag.solve_track(row_items(row), cols[0], cols[-1], it, col)
+	if not res.get("overflow", []).is_empty():
+		var base := stash_of(row)
+		_drop(base, it.uid)
+		if not Bag.pack_into_stash(base, res.overflow).ok: return {"ok": false}
+	return res
 
 func _place_external_at(owner_row: int, item_id: String, tier: int, to_row: int, to_col: int, use_next_act_cols: bool = false) -> bool:
 	status_msg = ""; last_overflowed = false; last_merged_uid = -1
@@ -332,10 +342,11 @@ func buy_offer_at(row: int, offer_idx: int, to_row: int, to_col: int) -> bool:
 	_gold(row, -price); shops[row][offer_idx] = {}; sync_preview_sim(); return true
 
 func preview_move(uid: int, to_row: int, to_col: int) -> Dictionary:
-	var it: Dictionary = find_item(uid); var cols: Array[int] = unlocked_cols()
-	if it.is_empty() or (to_row != -1 and (to_row < 0 or to_row >= D.ROWS or cols.is_empty())): return {"ok": false}
-	if to_row == -1: return Bag.solve_track(stash_of(int(it.owner_row)), 0, D.STASH_SLOTS - 1, it, to_col)
-	return Bag.solve_track(row_items(to_row), cols[0], cols[cols.size() - 1], it, to_col)
+	var it := find_item(uid)
+	if it.is_empty(): return {"ok": false}
+	if to_row >= 0 and it.owner_row != to_row:
+		if Bag.is_core(it.item_id) or (not it.free and gifts_left <= 0): return {"ok": false}
+	return _preview_track(it, to_row, to_col, unlocked_cols())
 func move_item(uid: int, to_row: int, to_col: int) -> bool:
 	status_msg = ""; last_overflowed = false; last_merged_uid = -1
 	var src: Dictionary = find_item(uid)
@@ -499,7 +510,7 @@ func _remember_once(row: int, event_id: String) -> void:
 func choose_personal_event(row: int, event_id: String) -> bool:
 	if str(phase) != "personal_event" or row < 0 or row >= D.ROWS or row >= personal_events.size(): return false
 	var ev: Dictionary = personal_events[row]
-	if bool(ev.done) or not (ev.choices as Array).has(event_id) or not D.PERSONAL_EVENTS.has(event_id): return false
+	if bool(ev.done) or ev.picked != "" or not (ev.choices as Array).has(event_id) or not D.PERSONAL_EVENTS.has(event_id): return false
 	ev["picked"] = event_id
 	match event_id:
 		"shop_role", "shop_support", "shop_heavy", "shop_cross", "shop_high":
@@ -800,35 +811,9 @@ func choose_personal_sub(row: int, pick: Variant) -> bool:
 		_finish_event(row, "「%s」升至%s阶" % [str(D.ITEMS[it2.item_id].name), str(D.TIER_NAMES[int(it2.tier)])])
 	else: return false
 	sync_preview_sim(); _check_personal_events_complete(); return true
+## 兼容入口：统一委托 AI 奇遇逻辑（选择、进店购买/升阶、导师/祭坛/锻造与离场）。
 func auto_finish_row_event(row: int) -> void:
-	if row < 0 or row >= D.ROWS or row >= personal_events.size() or bool(personal_events[row].get("done", false)): return
-	var ev: Dictionary = personal_events[row]
-	if str(ev.get("picked", "")) == "":
-		for id: String in ["shop_role", "shop_high", "altar_enchant", "class_mentor", "trainer_offense", "trainer_defense", "trainer_tempo", "skill_trainer", "shop_support", "blacksmith", "event_relic_vault", "shop_heavy", "shop_cross", "event_field_medic", "event_war_horn", "event_forge_buff", "event_apothecary", "raid_supply", "event_tactical_drill", "training", "mystery_item", "shop_discount", "gamble", "rest", "cross_class"]:
-			if (ev.choices as Array).has(id):
-				if choose_personal_event(row, id): break
-		if not bool(ev.get("done", false)) and str(ev.get("picked", "")) == "" and not (ev.choices as Array).is_empty():
-			choose_personal_event(row, str(ev.choices[0]))
-		ev = personal_events[row]
-	if bool(ev.get("done", false)): return
-	var sk: String = str(ev.get("sub_kind", "")); var opts: Array = ev.get("sub_options", [])
-	if sk == "shop_visit": leave_personal_event(row)
-	elif sk == "trainer" or sk == "skill_trainer":
-		if not opts.is_empty(): choose_personal_sub(row, 0)
-		else: leave_personal_event(row)
-	elif sk == "altar_enchant":
-		if not opts.is_empty(): choose_personal_sub(row, int(opts[0]))
-		else: leave_personal_event(row)
-	elif sk == "cross_class":
-		if opts.is_empty() or not choose_personal_sub(row, 0): leave_personal_event(row)
-	elif sk == "blacksmith":
-		var done: bool = not opts.is_empty() and choose_personal_sub(row, int(opts[0]))
-		if not done:
-			for u: Variant in _upgradable_uids(row):
-				if choose_personal_sub(row, int(u)): done = true; break
-		if not done: _gold(row, 8); _finish_event(row, "技能已满阶，改为获得 8 金")
-	if not bool(personal_events[row].get("done", false)) and str(personal_events[row].get("sub_kind", "")) != "":
-		leave_personal_event(row)
+	AI.auto_handle_personal_events(self, [row])
 
 func retry_after_wipe() -> bool:
 	if revive_coins <= 0: return false

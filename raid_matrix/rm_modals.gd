@@ -587,7 +587,7 @@ func _build_title_left(cols: HBoxContainer) -> void:
 	pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pill.add_theme_stylebox_override("panel", _style(T_SKY, 2))
 	eyebrow.add_child(pill)
-	var ver := _label("RAID MATRIX  /  V0.4", 16, T_SKY, 700)
+	var ver := _label("RAID MATRIX  /  V0.5", 16, T_SKY, 700)
 	ver.autowrap_mode = TextServer.AUTOWRAP_OFF
 	eyebrow.add_child(ver)
 	# 标题 / 副标题 + 4 职业色条 / 标语
@@ -661,7 +661,7 @@ func _build_title_right(cols: HBoxContainer) -> void:
 		stage.hero_colors = colors
 		right.add_child(stage)
 		_build_hero_picker(right)
-	var meta := _label("V 0.4  ·  WINDOWS", 14, T_FAINT, 600, HORIZONTAL_ALIGNMENT_RIGHT)
+	var meta := _label("V 0.5  ·  WINDOWS", 14, T_FAINT, 600, HORIZONTAL_ALIGNMENT_RIGHT)
 	meta.autowrap_mode = TextServer.AUTOWRAP_OFF
 	right.add_child(meta)
 

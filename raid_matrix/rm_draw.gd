@@ -68,8 +68,11 @@ const BUFF_RING := Color("#F59E0B")
 const BAG_SHADOW := Color(0.1, 0.2, 0.38, 0.14)
 const AXIS := Color("#DCE8F5")
 const ROLES := {"TANK": "坦克", "MELEE": "近战", "CASTER": "法系", "HEALER": "治疗"}
-const OPP := {"LEFT": "RIGHT", "RIGHT": "LEFT", "UP": "DOWN", "DOWN": "UP"}
+const Sim := preload("res://raid_matrix/rm_sim.gd")
 const ARROWS := {"UP": "↑", "DOWN": "↓", "LEFT": "←", "RIGHT": "→"}
+const LINK_NEW := Color("#00C896")    # 拖拽联动预览：新增（青绿实线 + 箭头）
+const LINK_GONE := Color("#FF5A36")   # 断开（红橙虚线 + −）
+const LINK_SAME := Color("#7CC4EE")   # 仍在的连接（淡蓝）
 const BOSS_TARGETS := {"HATE_TARGET": "仇恨", "ALL_ALLIES": "全队", "FRONT_TWO": "前排", "FRONT": "前排", "BACK": "后排", "ROW_0": "1号位", "ROW_1": "2号位", "ROW_2": "3号位", "ROW_3": "4号位", "COLUMN_0": "C1", "COLUMN_1": "C2", "COLUMN_2": "C3", "COLUMN_3": "C4", "COLUMN_4": "C5", "COLUMN_5": "C6", "COLUMN_6": "C7", "COLUMN_7": "C8"}
 const BADGE_COLORS := {"dmg": RED, "burn": BURN, "poison": POISON, "heal": GREEN, "regen": Color("#10B981"), "shield": ICE, "vuln": VIOLET, "freeze": ICE, "charge": CYAN, "haste": GOLD, "slow": VIOLET}
 
@@ -975,7 +978,6 @@ static func draw_backpack_drawer(c: CanvasItem, run: RefCounted, drag_state: Dic
 	var m_col: int = int(drag_state.get("merge_col", -1))
 	var moving: Dictionary = {}
 	for mv in drag_state.get("moves", []): moving[int(mv.get("uid", -1))] = int(mv.get("col", 0))
-	var cols: Dictionary = {}
 	var occ: Dictionary = {}
 	for it in stash_items:
 		var uid: int = int(it.get("uid", -1))
@@ -988,14 +990,13 @@ static func draw_backpack_drawer(c: CanvasItem, run: RefCounted, drag_state: Dic
 		elif moving.has(uid):
 			rc = bag_cell_rect(int(moving[uid]), sz)
 			opts["highlight"] = true
-		cols[c0] = rc
 		if uid == hover_uid: opts["highlight"] = true
 		if m_col >= 0 and c0 == m_col and str(it.get("item_id", "")) == d_id: opts["merge_glow"] = true
 		for k in sz: occ[cur_col + k] = true
 		draw_item_card(c, rc, it, _sim_by_uid(run, uid), opts, sim)
 	for i in D.STASH_SLOTS:
 		if not occ.has(i): mid(c, bag_cell_rect(i), "空", 13, Color("#8AA1BD"), 600)
-	if d_uid >= 0 and to_bag and p_col >= 0 and p_col + d_sz <= D.STASH_SLOTS:
+	if to_bag and p_col >= 0 and p_col + d_sz <= D.STASH_SLOTS:
 		var drop: Rect2 = bag_cell_rect(p_col, d_sz)
 		if m_col >= 0:
 			rr(c, bag_cell_rect(m_col, d_sz).grow(3.0), Color(GOLD, 0.10), 12.0, GOLD, 4.0)
@@ -1007,27 +1008,95 @@ static func draw_backpack_drawer(c: CanvasItem, run: RefCounted, drag_state: Dic
 			_dash_box(c, drop, GREEN, 2.0)
 		else:
 			rr(c, drop, Color(RED, 0.08), 10.0, RED, 2.0)
-	# 背包内拖拽：到相邻列道具的联动连线
-	if bool(drag_state.get("from_bag", false)) and cols.has(int(drag_state.get("from_col", -1))):
-		var a: Vector2 = (cols[int(drag_state.get("from_col", -1))] as Rect2).get_center()
-		for i in cols:
-			var ic: int = int(i)
-			if ic != p_col + d_sz and ic != p_col - int(drag_state.get("src_size", d_sz)): continue
-			var b: Vector2 = (cols[i] as Rect2).get_center()
-			c.draw_line(a, b, Color(CYAN, 0.25), 10.0, true)
-			c.draw_line(a, b, CYAN, 3.0, true)
-			rr(c, Rect2(b.x - 5.0, b.y - 5.0, 10.0, 10.0), CARD, 5.0, CYAN, 1.5)
 	txt(c, Vector2(BAG_RECT.position.x + 14.0, BAG_RECT.end.y - 18.0), "拖至棋盘放置 · Shift+左键快捷存取 · 同种同阶相邻可合成升阶", 13, MUTED, 600)
 
 # ── 拖拽联动连线 / 落点 / 合成预览 / 浮卡 ────────────────────────────────────
-static func _links(run: RefCounted, focus: Dictionary) -> Array:
-	var dirs: Array = D.ITEMS.get(str(focus.get("item_id", "")), {}).get("directions", [])
-	var out: Array = []
-	for d in (dirs if not dirs.is_empty() else ["LEFT", "RIGHT", "UP", "DOWN"]):
-		for it in run.sim.get_adjacent_items(focus, str(d)):
-			var tdirs: Array = D.ITEMS.get(str(it.get("item_id", "")), {}).get("directions", [])
-			if dirs.has(d) or tdirs.has(str(OPP.get(str(d), ""))): out.append(it)
-	return out
+## 使用战斗的相邻判定。双向箭头合并为一条连接。
+static func _link_edges(board: Array) -> Dictionary:
+	var edges := {}
+	for a: Dictionary in board:
+		for dir: String in D.ITEMS[a.item_id].directions:
+			for b in Sim.adjacent_in(board, a, dir):
+				var key := Vector2i(mini(a.uid, b.uid), maxi(a.uid, b.uid))
+				var both := edges.has(key)
+				if both and a.uid > b.uid:
+					edges[key].both = true
+				else:
+					edges[key] = {"a": a, "b": b, "both": both}
+	return edges
+
+## 直接使用推挤结果，移除合并、入包或被挤出的卡，不改动真实棋盘。
+static func _link_items_after(run: RefCounted, drag: Dictionary, preview: Dictionary) -> Array:
+	var uid: int = -999 if drag.has("source") else drag.uid
+	var removed := [uid]
+	var cols := {}
+	var board := []
+	if not preview.get("to_bag", false):
+		for it in preview.get("overflow", []): removed.append(it.uid)
+		for p in preview.get("placed", []): cols[p.uid] = p.col
+		if cols.has(uid):
+			board.append({"uid": uid, "item_id": drag.item_id, "size": drag.size, "row": preview.row, "col": cols[uid]})
+	for it in run.loadout:
+		if it.uid in removed: continue
+		var card: Dictionary = it
+		if cols.has(it.uid):
+			card = it.duplicate()
+			card.col = cols[it.uid]
+		board.append(card)
+	return board
+
+static func _drag_link_plan(run: RefCounted, drag: Dictionary, preview: Dictionary) -> Dictionary:
+	var plan := {"new": [], "gone": [], "same": []}
+	if not preview.get("ok", false): return plan
+	var before := _link_edges(run.loadout)
+	var after := _link_edges(_link_items_after(run, drag, preview))
+	for key in after:
+		var edge: Dictionary = after[key]
+		var old: Dictionary = before.get(key, {})
+		if old.is_empty() or old.both != edge.both or (not edge.both and old.a.uid != edge.a.uid):
+			plan.new.append(edge)
+			if not old.is_empty(): plan.gone.append(old)
+		elif edge.a.row != old.a.row or edge.a.col != old.a.col or edge.b.row != old.b.row or edge.b.col != old.b.col:
+			plan.same.append(edge)
+	for key in before:
+		if not after.has(key): plan.gone.append(before[key])
+	return plan
+
+static func _draw_link_line(c: CanvasItem, e: Dictionary, col: Color) -> void:
+	var a := cell_rect(e.a.row, e.a.col, e.a.size).get_center()
+	var b := cell_rect(e.b.row, e.b.col, e.b.size).get_center()
+	var center := (a + b) * 0.5
+	var u := a.direction_to(b)
+	var n := u.orthogonal()
+	if col == LINK_GONE:
+		c.draw_dashed_line(a, b, col, 4.0, 10.0)
+	else:
+		c.draw_line(a, b, Color(col, 0.22), 12.0, true)
+		c.draw_line(a, b, col, 4.0, true)
+		for d in [u, -u] if e.both else [u]:
+			var tip: Vector2 = center + d * 34.0
+			c.draw_polyline([tip - d * 12 + n * 9, tip, tip - d * 12 - n * 9], col, 5.0, true)
+	if col == LINK_SAME: return
+	c.draw_circle(center, 15.0, CARD)
+	c.draw_arc(center, 14.0, 0.0, TAU, 24, col, 3.0, true)
+	c.draw_line(center - Vector2(8, 0), center + Vector2(8, 0), col, 4.0)
+	if col == LINK_NEW: c.draw_line(center - Vector2(0, 8), center + Vector2(0, 8), col, 4.0)
+
+static func _draw_drag_links(c: CanvasItem, plan: Dictionary) -> void:
+	for e in plan.same: _draw_link_line(c, e, LINK_SAME)
+	for e in plan.gone: _draw_link_line(c, e, LINK_GONE)
+	for e in plan.new: _draw_link_line(c, e, LINK_NEW)
+	if plan.new.is_empty() and plan.gone.is_empty() and plan.same.is_empty(): return
+	rr(c, Rect2(620, 60, 580, 114), TEXT, 14.0)
+	txt(c, Vector2(644, 90), "相邻联动预览     新增 %d     断开 %d     移位保留 %d" % [plan.new.size(), plan.gone.size(), plan.same.size()], 20, CARD, 700)
+	for group in ["new", "gone"]:
+		var edges: Array = plan[group]
+		if edges.is_empty(): continue
+		var e: Dictionary = edges[0]
+		var add: bool = group == "new"
+		var names: String = D.ITEMS[e.a.item_id].name + (" ↔ " if e.both else " → ") + D.ITEMS[e.b.item_id].name
+		if edges.size() > 1: names += "  等 %d 组" % edges.size()
+		txt(c, Vector2(644, 125 if add else 157), ("＋ " if add else "－ ") + names, 20, Color("#66FFD2") if add else Color("#FFA68F"), 700)
 
 static func draw_drag_overlay(c: CanvasItem, run: RefCounted, drag: Dictionary, preview: Dictionary) -> void:
 	if run == null: return
@@ -1040,8 +1109,8 @@ static func draw_drag_overlay(c: CanvasItem, run: RefCounted, drag: Dictionary, 
 	elif src == "event_cross" or (not src.is_empty() and src != "boss_drop" and src != "shop"): verb = "习得"
 	elif src == "boss_drop": verb = "分配"
 	elif src == "shop": verb = "研习"
-	if src == "shop" and bool(preview.get("merge", false)): verb = "【合成升阶】"
-	elif bool(preview.get("merge", false)): verb = "【合成升阶】"
+	if bool(preview.get("merge", false)): verb = "【合成升阶】"
+	var plan: Dictionary = _drag_link_plan(run, drag, preview)
 	if preview.has("row") and int(preview.get("row", -1)) >= 0:
 		var tr: Rect2 = cell_rect(int(preview.get("row", 0)), int(preview.get("col", 0)), sz)
 		if bool(preview.get("merge", false)):
@@ -1057,14 +1126,6 @@ static func draw_drag_overlay(c: CanvasItem, run: RefCounted, drag: Dictionary, 
 		else:
 			rr(c, tr, Color(RED, 0.08), 11.0, RED, 2.0)
 			mid(c, tr, "不可放置", 14, RED, 700)
-		# 跨格相邻联动连线
-		var a: Vector2 = tr.get_center()
-		var lc: Color = GOLD if (D.ITEMS.get(id, {}).get("directions", []) as Array).is_empty() else CYAN
-		for it in _links(run, preview):
-			var b: Vector2 = cell_rect(int(it.row), int(it.col), int(it.size)).get_center()
-			c.draw_line(a, b, Color(lc, 0.25), 10.0, true)
-			c.draw_line(a, b, lc, 3.0, true)
-			rr(c, Rect2(b.x - 5.0, b.y - 5.0, 10.0, 10.0), CARD, 5.0, lc, 1.5)
 	# 跟随鼠标的半透明浮卡 + 动词预览胶囊
 	if id != "" and D.ITEMS.has(id):
 		var fs: Vector2 = cell_rect(0, 0, sz).size
@@ -1078,6 +1139,8 @@ static func draw_drag_overlay(c: CanvasItem, run: RefCounted, drag: Dictionary, 
 			var vc: Color = GOLD if verb == "【合成升阶】" else (CYAN if verb == "习得" else (RED if verb == "分配" else GREEN))
 			rr(c, vr, vc, 11.0, CARD, 1.5)
 			mid(c, vr, verb, 13, CARD, 800)
+
+	_draw_drag_links(c, plan)
 
 # ── 战斗光束与触发闪光 ────────────────────────────────────────────────────────
 static func draw_board_fx(c: CanvasItem, beams: Array, flashes: Array) -> void:

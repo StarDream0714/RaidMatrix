@@ -25,7 +25,7 @@ const ITEMS: Dictionary = {
 		"t_cd": [3.0, 2.8, 2.6, 2.4], "t_dmg": [75, 110, 155, 220], "t_charge": [1.5, 1.8, 2.2, 2.6],
 	},
 	"item_core_pyro_staff": {
-		"id": "item_core_pyro_staff", "name": "炎爆术", "size": 1, "category": "WEAPON", "cost": 0, "pool_role": "CASTER", "crit": 0.12,
+		"id": "item_core_pyro_staff", "name": "炎爆术", "size": 1, "category": "SPELL", "cost": 0, "pool_role": "CASTER", "crit": 0.12,
 		"cooldown": 4.5, "internal_cd": 0.0, "directions": ["DOWN"], "trigger_mode": "CD", "default_condition": "", "selectable_conditions": [],
 		"is_core": true, "is_artifact": false, "min_tier": 0,
 		"desc": "造成 115 伤害并附加 5 层灼烧（首领处于暴露时本次伤害 +50％）；每次触发本场永久 +1 层灼烧。",
@@ -108,7 +108,7 @@ const ITEMS: Dictionary = {
 		"t_charge": [0.5, 0.7, 0.95, 1.25], "t_heal": [25, 38, 55, 80],
 	},
 	"item_frost_bolt": {
-		"id": "item_frost_bolt", "name": "冰霜箭", "size": 1, "category": "WEAPON", "cost": 6, "pool_role": "CASTER", "crit": 0.08,
+		"id": "item_frost_bolt", "name": "冰霜箭", "size": 1, "category": "SPELL", "cost": 6, "pool_role": "CASTER", "crit": 0.08,
 		"cooldown": 3.0, "internal_cd": 0.0, "directions": [], "trigger_mode": "CD", "default_condition": "", "selectable_conditions": [],
 		"is_core": false, "is_artifact": false, "min_tier": 0,
 		"desc": "造成 45 伤害，并冻结 1 个首领技能槽 1.5 秒（首领吟唱大招时优先命中大招槽并削减 1 格破招盾）。",
@@ -337,7 +337,7 @@ const ITEMS: Dictionary = {
 		"t_dmg": [10, 16, 24, 34],
 	},
 	"item_holy_smite": {
-		"id": "item_holy_smite", "name": "圣光惩戒", "size": 1, "category": "WEAPON", "cost": 6, "pool_role": "HEALER", "crit": 0.12,
+		"id": "item_holy_smite", "name": "圣光惩戒", "size": 1, "category": "SPELL", "cost": 6, "pool_role": "HEALER", "crit": 0.12,
 		"cooldown": 3.0, "internal_cd": 0.0, "directions": ["UP"], "trigger_mode": "CD", "default_condition": "", "selectable_conditions": [],
 		"is_core": false, "is_artifact": false, "min_tier": 0,
 		"desc": "造成 55 伤害并附加 3 层灼烧。",
@@ -345,7 +345,7 @@ const ITEMS: Dictionary = {
 		"t_dmg": [55, 82, 118, 165], "t_stacks": [3, 5, 7, 10], "t_bonus": [8, 12, 18, 25],
 	},
 	"item_radiant_lance": {
-		"id": "item_radiant_lance", "name": "晨曦光矛", "size": 2, "category": "WEAPON", "cost": 8, "pool_role": "HEALER", "crit": 0.12,
+		"id": "item_radiant_lance", "name": "晨曦光矛", "size": 2, "category": "SPELL", "cost": 8, "pool_role": "HEALER", "crit": 0.12,
 		"cooldown": 4.2, "internal_cd": 0.0, "directions": ["UP"], "trigger_mode": "CD", "default_condition": "", "selectable_conditions": [],
 		"is_core": false, "is_artifact": false, "min_tier": 1,
 		"desc": "造成 140 伤害，并回复生命比例最低的队友 60 生命。",
@@ -388,7 +388,7 @@ const ITEMS: Dictionary = {
 		"t_dmg": [120, 150, 180, 260], "t_charge": [0.6, 0.8, 1.0, 1.4],
 	},
 	"item_relic_astral_cannon": {
-		"id": "item_relic_astral_cannon", "name": "星界湮灭", "size": 3, "category": "WEAPON", "cost": 14, "pool_role": "CASTER", "crit": 0.15,
+		"id": "item_relic_astral_cannon", "name": "星界湮灭", "size": 3, "category": "SPELL", "cost": 14, "pool_role": "CASTER", "crit": 0.15,
 		"cooldown": 5.5, "internal_cd": 0.0, "directions": ["DOWN"], "trigger_mode": "CD", "default_condition": "", "selectable_conditions": [],
 		"is_core": false, "is_artifact": true, "min_tier": 2,
 		"desc": "造成 320 伤害并附加 10 层灼烧（首领吟唱大招时直接破招 2 格）；每次触发本场永久 +25 伤害与 +2 层灼烧。",
@@ -695,7 +695,7 @@ const ITEMS: Dictionary = {
 	},
 	# 26. 余烬魔杖
 	"item_ember_wand": {
-		"id": "item_ember_wand", "name": "余烬魔杖", "size": 1, "category": "WEAPON", "cost": 5, "pool_role": "CASTER", "crit": 0.12,
+		"id": "item_ember_wand", "name": "余烬魔杖", "size": 1, "category": "SPELL", "cost": 5, "pool_role": "CASTER", "crit": 0.12,
 		"cooldown": 2.8, "internal_cd": 0.0, "directions": ["DOWN"], "trigger_mode": "CD", "default_condition": "", "selectable_conditions": [],
 		"is_core": false, "is_artifact": false, "min_tier": 0,
 		"desc": "造成 50 伤害并附加 4 层灼烧。",
@@ -859,7 +859,7 @@ const ITEMS: Dictionary = {
 	},
 	# 41. 阳炎圣炉
 	"item_sunfire_censer": {
-		"id": "item_sunfire_censer", "name": "阳炎圣炉", "size": 1, "category": "WEAPON", "cost": 6, "pool_role": "HEALER", "crit": 0.1,
+		"id": "item_sunfire_censer", "name": "阳炎圣炉", "size": 1, "category": "SPELL", "cost": 6, "pool_role": "HEALER", "crit": 0.1,
 		"cooldown": 3.5, "internal_cd": 0.0, "directions": ["UP"], "trigger_mode": "CD", "default_condition": "", "selectable_conditions": [],
 		"is_core": false, "is_artifact": false, "min_tier": 0,
 		"desc": "造成 45 伤害，并为生命比例最低的队友回复 35 生命。",
@@ -935,7 +935,7 @@ const ITEMS: Dictionary = {
 	},
 	# 48. 审判光环
 	"item_judgment_halo": {
-		"id": "item_judgment_halo", "name": "审判光环", "size": 2, "category": "WEAPON", "cost": 9, "pool_role": "HEALER", "crit": 0.16,
+		"id": "item_judgment_halo", "name": "审判光环", "size": 2, "category": "SPELL", "cost": 9, "pool_role": "HEALER", "crit": 0.16,
 		"cooldown": 4.4, "internal_cd": 0.0, "directions": ["UP"], "trigger_mode": "CD", "default_condition": "", "selectable_conditions": [],
 		"is_core": false, "is_artifact": false, "min_tier": 2,
 		"desc": "造成 240 伤害，全队回复 95 生命并驱散全队 2 层减益。",
@@ -957,7 +957,7 @@ const ITEMS: Dictionary = {
 	},
 	# 50. 圣阳裁决
 	"item_diamond_solaris": {
-		"id": "item_diamond_solaris", "name": "圣阳裁决", "size": 2, "category": "WEAPON", "cost": 16, "pool_role": "HEALER", "crit": 0.25,
+		"id": "item_diamond_solaris", "name": "圣阳裁决", "size": 2, "category": "SPELL", "cost": 16, "pool_role": "HEALER", "crit": 0.25,
 		"cooldown": 4.4, "internal_cd": 0.0, "directions": ["UP"], "trigger_mode": "CD", "default_condition": "", "selectable_conditions": [],
 		"is_core": false, "is_artifact": false, "min_tier": 3,
 		"desc": "造成 310 伤害并附加 10 层灼烧，全队回复 140 生命，本场全队伤害 +12％（上限 2 层），并为上方全部相邻技能充能 1.2 秒。",

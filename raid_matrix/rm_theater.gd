@@ -96,23 +96,38 @@ func _consume(e: Dictionary) -> void:
 		var key: String = "boss" if is_b else "hero:%d" % row
 		var at: Vector2 = (BOSS_POS + Vector2(0.0, -40.0)) if is_b else (_hero_hi(row) + Vector2(0.0, -22.0))
 		var val: float = float(e.get("val", e.get("value", 0.0)))
-		var dk: String = "heal" if kind == "heal_num" else str(e.get("kind", "crit" if bool(e.get("crit", false)) else "dmg"))
-		if kind == "dmg_num" and e.has("shield"):
-			var ab: int = int(e["shield"])
-			_floats.append({"pos": at + Vector2(16.0, -10.0), "txt": "-%d" % ab, "color": _num_col("shield"), "t": 0.0, "dur": 0.85})
+		var dk: String = "heal" if kind == "heal_num" else ("crit" if bool(e.get("crit", false)) else "dmg")
+		if int(e.get("shield", 0)) > 0:
+			_num_float(at + Vector2(-44, 12), e.shield, "shield", key)
 			_rings.append({"pos": Vector2(at.x, HERO_BASE_Y), "t": 0.0, "dur": 0.32, "color": SHIELD_C, "r0": 8.0, "r1": 30.0})
 		_flash[key] = 0.12
 		_shake_t = 0.0; _shake_dur = 0.18
-		_floats.append({"pos": at, "txt": _num_txt(val, dk), "color": _num_col(dk), "t": 0.0, "dur": 0.85})
-	elif kind == "break":
-		_shake_t = 0.0; _shake_dur = 0.25
-		_banner(str(e.get("text", "破招！")), _s("gold"), CRIT_C)
-	elif kind == "boss_cast": _banner(str(e.get("name", "吟唱")), _s("boss_accent"), _s("dmg"))
-	elif kind == "taunt": _banner("嘲讽 · %d号位" % (int(e.get("row", 0)) + 1), WARN_C, CRIT_C)
-	elif kind == "enrage": _banner("狂暴 ×%d" % int(e.get("stacks", 0)), CRIT_C, CRIT_C)
+		if dk == "heal" or dk == "crit": at += Vector2(48, 12)
+		_num_float(at, val, dk, key)
+		if kind == "heal_num":
+			var hh: Dictionary = _hero(row)
+			if float(hh.get("max_hp", 0.0)) > 0.0 and val >= float(hh.max_hp) * 0.5:
+				_banner("关键救援！%s +%d" % [str(hh.get("name", "")), int(roundf(val))], HEAL_C, HEAL_C.darkened(0.3), 2)
+	elif kind == "pip_break" and e.left > 0:
+		_banner("破招 · 还需 %d 格" % e.left, _s("gold"), CRIT_C, 3)
+	elif kind == "boss_exposed":
+		_shake_t = 0.0; _shake_dur = 0.22
+		var actor: String = str(e.get("actor", ""))
+		var nm: String = str(e.get("name", ""))
+		_banner("破招成功！%s%s" % [actor, ("打断「%s」" % nm) if nm != "" else "打断首领施法"], _s("gold"), CRIT_C, 4)
+		var sec: float = float(e.get("sec", 0.0))
+		var ftxt: String = "破绽 %.1f 秒" % sec
+		if sec > 0.0:
+			_floats.append({"pos": BOSS_POS + Vector2(0.0, 56.0), "txt": ftxt, "color": CRIT_C, "t": 0.0, "dur": 1.0})
+	elif kind == "boss_cast": _banner("正在吟唱 · " + str(e.skill), _s("boss_accent"), _s("dmg"), 2)
+	elif kind == "taunt": _banner("嘲讽 · %d号位" % (int(e.get("row", 0)) + 1), WARN_C, CRIT_C, 2)
+	elif kind == "enrage":
+		var st: int = int(e.get("stacks", 0))
+		if st <= 0 and run != null and run.sim != null: st = int(run.sim.boss.get("enrage_stacks", 0))
+		_banner(("狂暴 ×%d" % st) if st > 0 else "首领狂暴！", CRIT_C, CRIT_C, 2)
 	elif kind == "big":
 		var bc: Color = e["color"] if e.get("color", null) is Color else _s("gold")
-		_banner(str(e.get("text", "")), bc, _pill_fg(bc))
+		_banner(str(e.get("text", "")), bc, bc, 3)
 
 func _front_rows() -> Array:
 	if run != null and run.sim != null:
@@ -123,7 +138,18 @@ func _front_rows() -> Array:
 func _num_txt(v: float, kind: String) -> String:
 	var s: String = str(int(roundf(v)))
 	if kind == "heal": return "+" + s
+	if kind == "shield": return "盾−" + s
 	return s + "暴击!" if kind == "crit" else s
+## 固定时间窗，避免连续伤害不断重置计时或把普通伤害算成暴击。
+func _num_float(at: Vector2, val: float, kind: String, target: String) -> void:
+	if val <= 0.0: return
+	var key := kind + target
+	for fl in _floats:
+		if fl.get("key") == key and fl.t < 0.35:
+			fl.value += val
+			fl.txt = _num_txt(fl.value, kind)
+			return
+	_floats.append({"pos": at, "txt": _num_txt(val, kind), "color": _num_col(kind), "t": 0.0, "dur": 0.85, "key": key, "value": val})
 func _num_col(kind: String) -> Color:
 	match kind:
 		"crit": return CRIT_C
@@ -133,10 +159,14 @@ func _num_col(kind: String) -> Color:
 		"shield": return SHIELD_C
 	return INK
 
-func _banner(text: String, bg: Color, fg: Color) -> void:
-	if text.is_empty() or (not _banners.is_empty() and str(_banners[0].get("text", "")) == text):
-		return
-	_banners = [{"text": text, "bg": bg, "fg": fg, "t": 0.0, "dur": 1.1}]
+## 横幅按优先级节流：同文去重；高优先级可抢占，同级/低级需等当前横幅显示足够久。
+func _banner(text: String, bg: Color, fg: Color, prio: int = 2) -> void:
+	if text.is_empty(): return
+	if not _banners.is_empty():
+		var cur: Dictionary = _banners[0]
+		if str(cur.get("text", "")) == text: return
+		if float(cur["t"]) < 0.35 + 0.2 * float(int(cur.get("prio", 2))) and prio <= int(cur.get("prio", 2)): return
+	_banners = [{"text": text, "bg": bg, "fg": fg, "t": 0.0, "dur": 1.15, "prio": prio}]
 
 func _skill_color(e: Dictionary) -> Color:
 	var sid: String = str(e.get("skill_id", str(e.get("skill", ""))))
@@ -234,9 +264,6 @@ func _rect(b: Rect2, fill: Color, ow: float = 2.2) -> void:
 func _line(a: Vector2, b: Vector2, col: Color, w: float, ow: float = 1.4) -> void:
 	draw_line(a, b, INK, w + ow * 2.0)
 	draw_line(a, b, col, w)
-## 事件横幅文字色：取背景色相压暗，保证亮底上高对比。
-func _pill_fg(col: Color) -> Color:
-	return col.darkened(0.18)
 
 # ── 绘制入口 ──────────────────────────────────────────────────────────────────
 func _draw() -> void:
@@ -494,7 +521,7 @@ func _draw_floats(so: Vector2) -> void:
 		var k: float = clampf(float(fl["t"]) / float(fl["dur"]), 0.0, 1.0)
 		var txt: String = str(fl["txt"])
 		var p: Vector2 = (fl["pos"] as Vector2) + so + Vector2(0.0, -30.0 * k)
-		p.y = maxf(30.0, p.y)
+		p.y = maxf(20.0, p.y)
 		var c: Color = fl["color"]
 		var sz: int = 26 if txt.ends_with("!") else 19
 		var a: float = 1.0 - k * k

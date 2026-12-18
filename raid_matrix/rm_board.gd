@@ -124,6 +124,20 @@ func _merge_col_of(preview: Dictionary) -> int:
 	var dst: Dictionary = run.find_item(int(preview.get("merge_uid", -1)))
 	return int(dst.get("col", -1))
 
+## 预览落点以挤位预测的实际列为准（贴边目标会被回夹到可放列），合并时无 placed 则用原列。
+func _placed_col(preview: Dictionary, uid: int, fallback: int) -> int:
+	for p: Dictionary in preview.get("placed", []):
+		if int(p.get("uid", -1)) == uid:
+			return int(p.get("col", fallback))
+	return fallback
+
+## 释放时会接受的目标列：首领掉落用下一幕列，其余用当前已解锁列。
+func _drop_col_ok(src: String, col: int) -> bool:
+	if src == "boss_drop":
+		var bd_act: int = int(run.boss_drop.get("act", run.current_act()))
+		return (D.ACT_UNLOCKED_COLS.get(mini(bd_act + 1, 3), []) as Array).has(col)
+	return run.unlocked_cols().has(col)
+
 func _can_control(row: int) -> bool:
 	return net == null or net.can_control_row(row)
 
@@ -241,8 +255,8 @@ func _emit_tactic(uid: int) -> void:
 func _preview_for(mouse: Vector2) -> Dictionary:
 	if run == null or dragging.is_empty():
 		return {}
-	if bag_drop_rect.size.x > 0.0 and bag_drop_rect.has_point(mouse):
-		return {"to_bag": true, "ok": true, "bag_btn": true, "row": -1}
+	var bag_btn := bag_drop_rect.size.x > 0.0 and bag_drop_rect.has_point(mouse)
+	var to_bag := bag_btn or (backpack_open and R.BAG_RECT.has_point(mouse))
 	var sz: int = int(dragging.get("size", 1))
 	if dragging.has("source"):
 		# 外部拖拽（奇遇跨职 / 首领掉落 / 研习商店）：按 run.preview_external_drop 预览
@@ -250,12 +264,12 @@ func _preview_for(mouse: Vector2) -> Dictionary:
 		var owner_row: int = int(dragging.get("owner_row", 0))
 		var item_id: String = str(dragging.get("item_id", ""))
 		var tier: int = int(dragging.get("tier", 0))
-		if backpack_open and R.BAG_RECT.has_point(mouse):
-			var bcol_e: int = _bag_col_at(mouse, sz)
+		if to_bag:
+			var bcol_e: int = 0 if bag_btn else _bag_col_at(mouse, sz)
 			var prb: Dictionary = run.preview_external_drop(owner_row, item_id, tier, -1, bcol_e, false)
 			prb["to_bag"] = true
 			prb["row"] = -1
-			prb["to_col"] = bcol_e
+			prb["to_col"] = _placed_col(prb, -999, bcol_e)
 			prb["col"] = bcol_e
 			prb["merge_col"] = _merge_col_of(prb)
 			return prb
@@ -264,26 +278,30 @@ func _preview_for(mouse: Vector2) -> Dictionary:
 			return {"ok": false, "row": -1}
 		if src != "boss_drop" and cell_e.x != owner_row:
 			return {"ok": false, "row": cell_e.x, "col": cell_e.y}
+		if not _drop_col_ok(src, cell_e.y):
+			return {"ok": false, "row": cell_e.x, "col": cell_e.y}
 		var pre: Dictionary = run.preview_external_drop(owner_row, item_id, tier, cell_e.x, cell_e.y, src == "boss_drop")
 		pre["row"] = cell_e.x
-		pre["col"] = cell_e.y
+		pre["col"] = _placed_col(pre, -999, cell_e.y)
 		pre["merge"] = int(pre.get("merge_uid", -1)) >= 0
 		pre["merge_col"] = _merge_col_of(pre)
 		return pre
 	var uid: int = int(dragging.get("uid", -1))
-	if backpack_open and R.BAG_RECT.has_point(mouse):
-		var bcol: int = _bag_col_at(mouse, sz)
+	if to_bag:
+		var bcol: int = 0 if bag_btn else _bag_col_at(mouse, sz)
 		var pr: Dictionary = run.preview_move(uid, -1, bcol)
 		pr["to_bag"] = true
-		pr["to_col"] = bcol
+		pr["to_col"] = _placed_col(pr, uid, bcol)
 		pr["merge_col"] = _merge_col_of(pr)
 		return pr
 	var cell: Vector2i = _board_row_at(mouse)
 	if cell.x < 0:
 		return {"ok": false, "row": -1}
+	if not run.unlocked_cols().has(cell.y):
+		return {"ok": false, "row": cell.x, "col": cell.y}
 	var pr2: Dictionary = run.preview_move(uid, cell.x, cell.y)
 	pr2["row"] = cell.x
-	pr2["col"] = cell.y
+	pr2["col"] = _placed_col(pr2, uid, cell.y)
 	# 队友行：允许预览推挤位置（互赠二次确认由落点后的 move 路由触发）
 	pr2["gift"] = cell.x != int(run.find_item(uid).get("owner_row", cell.x))
 	pr2["merge"] = int(pr2.get("merge_uid", -1)) >= 0
@@ -294,7 +312,6 @@ func _drag_state() -> Dictionary:
 	if run == null or dragging.is_empty():
 		return {"bag_open": backpack_open}
 	var uid: int = int(dragging.get("uid", -1))
-	var it: Dictionary = run.find_item(uid)
 	var preview: Dictionary = _preview_for(dragging.get("mouse", Vector2.ZERO))
 	return {
 		"bag_open": true,
@@ -306,9 +323,6 @@ func _drag_state() -> Dictionary:
 		"merge_col": int(preview.get("merge_col", -1)),
 		"ok": bool(preview.get("ok", false)),
 		"moves": preview.get("placed", []),
-		"from_bag": bool(dragging.get("from_bag", false)),
-		"from_col": int(dragging.get("from_col", -1)),
-		"src_size": int(it.get("size", dragging.get("size", 1))),
 	}
 
 # ── 公开 API ──────────────────────────────────────────────────────────────────
@@ -416,7 +430,7 @@ func _input(ev: InputEvent) -> void:
 	if dragging.is_empty() or not dragging.has("source"):
 		return
 	if ev is InputEventMouseMotion:
-		var pos: Vector2 = get_local_mouse_position()
+		var pos: Vector2 = make_input_local(ev).position
 		dragging["mouse"] = pos
 		queue_redraw()
 		if drag_overlay != null:
@@ -424,7 +438,7 @@ func _input(ev: InputEvent) -> void:
 	elif ev is InputEventMouseButton:
 		var mb: InputEventMouseButton = ev as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
-			_on_release(get_local_mouse_position())
+			_on_release(make_input_local(mb).position)
 			get_viewport().set_input_as_handled()
 
 # ── 输入 ──────────────────────────────────────────────────────────────────────
@@ -555,7 +569,6 @@ func _begin_press(hit: Dictionary, pos: Vector2) -> void:
 		"item_id": str(hit.get("item_id", "")),
 		"size": int(hit.get("size", 1)),
 		"from_bag": int(hit.get("row", 1)) < 0,
-		"from_col": int(hit.get("col", 0)),
 		"owner_row": int(hit.get("owner_row", hit.get("row", -1))),
 		"press_pos": pos,
 		"mouse": pos,
@@ -579,14 +592,7 @@ func _on_release(pos: Vector2) -> void:
 			elif src == "boss_drop" and sell_drop_rect.size.x > 0.0 and sell_drop_rect.has_point(pos):
 				emit_signal("external_drop_requested", payload, -2, -2)
 			elif cell.x >= 0:
-				var col_ok: bool = false
-				if src == "boss_drop":
-					var bd_act: int = int(run.boss_drop.get("act", run.current_act()))
-					var next_cols: Array = D.ACT_UNLOCKED_COLS.get(mini(bd_act + 1, 3), [])
-					col_ok = next_cols.has(cell.y)
-				else:
-					col_ok = run.unlocked_cols().has(cell.y)
-				if col_ok and (src == "boss_drop" or cell.x == owner_row):
+				if _drop_col_ok(src, cell.y) and (src == "boss_drop" or cell.x == owner_row):
 					emit_signal("external_drop_requested", payload, cell.x, cell.y)
 			dragging.clear()
 			queue_redraw()
@@ -678,15 +684,7 @@ func _draw() -> void:
 		if drag_overlay != null:
 			drag_overlay.queue_redraw()
 		else:
-			var payload: Dictionary = dragging.duplicate()
-			if not dragging.has("source"):
-				var it_d: Dictionary = run.find_item(int(dragging.get("uid", -1)))
-				if not it_d.is_empty():
-					payload["item"] = it_d
-					payload["tier"] = int(it_d.get("tier", 0))
-					payload["mods"] = it_d.get("mods", {})
-				payload["sim_item"] = _sim_item(int(dragging.get("uid", -1)))
-			R.draw_drag_overlay(self, run, payload, preview)
+			draw_drag_layer(self)
 
 ## 独立顶层浮卡：由 rm_main.gd 挂在 z_index=18 的透明画布每帧调用，确保拖出的技能卡浮在所有面板正上方。
 func draw_drag_layer(c: CanvasItem) -> void:
