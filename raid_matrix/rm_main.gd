@@ -1,6 +1,6 @@
 extends Control
-## Raid Matrix 主控 v0.5：52px 顶栏（左进度/复活币/战术传授，中唯一卖卡落点，右功能键）+ 1244×132 剧场 + 右上角开战/DPS 舞台
-## + 全宽大巴扎遭遇舞台（奇遇期可自由开合背包）+ 全套音频（rm_audio.gd 4 场景 BGM / 28 SFX / 三通道音量）。
+## Raid Matrix 主控 v0.7：52px 顶栏（左进度/复活币/战术传授，中唯一卖卡落点，右功能键）+ 1244×132 剧场 + 右上角敌情/战报
+## + 全宽大巴扎遭遇舞台（营地期可自由开合背包）+ 全套音频（rm_audio.gd 4 场景 BGM / 28 SFX / 三通道音量）。
 
 ## 商店/事件/掉落/祭坛技能卡：与下方 4×8 同款扁平卡；悬停由 Main 的 _tip 统一驱动悬浮窗，右键发射 right_clicked 开检视。
 class ShopSlot extends Control:
@@ -66,7 +66,7 @@ class ShopSlot extends Control:
 				_armed = false
 				drag_started.emit(self)
 
-## 大巴扎式大卡片（3 选 1 奇遇 / 导师 4 阶天赋）：语义色条 + 标题 + 标签 + 自动换行正文 + 角标。
+## 大巴扎式大卡片（3 选 1 营地 / 导师 4 阶天赋）：语义色条 + 标题 + 标签 + 自动换行正文 + 角标。
 class BigCard extends Control:
 	signal clicked
 	signal right_clicked
@@ -79,6 +79,7 @@ class BigCard extends Control:
 	var badge: String = ""
 	var badge_col: Color = Color("#F59E0B")
 	var hint: String = ""
+	var sample: String = ""
 	var enabled: bool = true
 	var _hot: bool = false
 
@@ -120,6 +121,8 @@ class BigCard extends Control:
 		R.rr(self, Rect2(x, 52.0, pw, 22.0), Color(accent, 0.12), 11.0, Color(accent, 0.5), 1.0)
 		R.mid(self, Rect2(x, 52.0, pw, 22.0), tag, 12, accent.darkened(0.15), 700)
 		draw_multiline_string(D.ui_font(500), Vector2(x, 98.0), body, HORIZONTAL_ALIGNMENT_LEFT, w - x - 18.0, 15, -1, R.TEXT, TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE)
+		if sample != "":
+			R._badge(self, Vector2(w - 49, h - 45), D.ITEMS[sample], accent, 1.0, 1.45)
 		if hint != "":
 			R.txt(self, Vector2(x, h - 16.0), hint, 13, R.CYAN if enabled else R.MUTED, 700)
 
@@ -184,7 +187,7 @@ var _status_txt: String = ""
 var _status_err: bool = false
 var _fight_launched: bool = false
 var _phase_before_battle: String = ""
-var _settings: Dictionary = {"width": 1920, "height": 1080, "fullscreen": false, "volume": 0.85, "master_vol": 0.85, "bgm_vol": 0.65, "sfx_vol": 0.85, "muted": false}
+var _settings: Dictionary = {"width": 1920, "height": 1080, "fullscreen": false, "volume": 0.85, "master_vol": 0.85, "bgm_vol": 0.65, "sfx_vol": 0.85, "muted": false, "intro_done": false, "difficulty": 0}
 var _encounter_panel: PanelContainer = null
 var _encounter_sig: String = ""
 var _restart_btn: Button = null
@@ -196,6 +199,7 @@ var _speed_btns: Array[Button] = []
 var _prep: HBoxContainer = null
 var _combat: HBoxContainer = null
 var _ev_stage_box: PanelContainer = null
+var _scout: Button
 var _ev_stage_lbl: Label = null
 var _ev_auto_btn: Button = null
 var _boss_name: Label = null
@@ -206,7 +210,6 @@ var _gift_capsule_lbl: Label = null
 var _status_lbl: Label = null
 var _cta: Button = null
 var _intel_total: Label = null
-var _intel_rows: Array[Dictionary] = []
 var _log_rows: Array[Dictionary] = []
 var _enc_status: Label = null
 
@@ -259,6 +262,7 @@ func _load_settings() -> void:
 		if not cf.has_section_key("settings", "master_vol"):
 			_settings["master_vol"] = _settings.get("volume", 0.85)  # 兼容旧 volume 字段
 	_settings["volume"] = _settings["master_vol"]
+	modals.difficulty = clampi(int(_settings.difficulty), 0, D.DIFFICULTY_NAMES.size() - 1)
 
 func _apply_settings() -> void:
 	var master: float = clampf(float(_settings.get("master_vol", 0.85)), 0.0, 1.0)
@@ -274,12 +278,15 @@ func _apply_settings() -> void:
 		DisplayServer.window_set_size(Vector2i(int(_settings.get("width", 1920)), int(_settings.get("height", 1080))))
 
 func _on_settings_changed(cfg: Dictionary) -> void:
-	_settings = cfg.duplicate(true)
+	_settings.merge(cfg, true)
+	_save_settings()
+	_apply_settings()
+
+func _save_settings() -> void:
 	var cf := ConfigFile.new()
 	for k: String in _settings:
 		cf.set_value("settings", k, _settings[k])
 	cf.save(SETTINGS_PATH)
-	_apply_settings()
 
 func _on_settings_closed() -> void:
 	_play_sfx("panel")
@@ -298,6 +305,7 @@ func _wire() -> void:
 	board.tactic_clicked.connect(_on_tactic_clicked)
 	board.unlock_requested.connect(_hide_tip)
 	board.move_requested.connect(_on_move_requested)
+	board.focus_requested.connect(func(col: int) -> void: _dispatch_action({"type": "focus", "col": col}))
 	board.swap_requested.connect(func(r1: int, r2: int) -> void: _dispatch_action({"type": "swap", "r1": r1, "r2": r2}))
 	board.external_drop_requested.connect(_on_external_drop)
 	modals.action_done.connect(_on_action_done)
@@ -305,6 +313,7 @@ func _wire() -> void:
 	modals.gift_cancelled.connect(_on_gift_cancelled)
 	modals.restart_requested.connect(_on_restart)
 	modals.solo_chosen.connect(_on_solo_chosen)
+	modals.difficulty_chosen.connect(_on_difficulty_chosen)
 	_tooltip.inspect_closed.connect(func() -> void: _play_sfx("panel"))
 	modals.lan_host_requested.connect(_on_lan_host)
 	modals.lan_join_requested.connect(_on_lan_join)
@@ -323,12 +332,14 @@ func _wire() -> void:
 	net.combat_started.connect(_on_combat_started)
 	net.action_received.connect(_on_action_received)
 	net.speed_synced.connect(_on_speed_synced)
-	net.connection_failed.connect(func(reason: String) -> void: _status(reason, true))
+	net.seats_abandoned.connect(_on_seats_abandoned)
+	net.connection_failed.connect(_on_connection_failed)
 
 func _process(delta: float) -> void:
 	var dragging_now: bool = not board.dragging.is_empty()
 	if dragging_now != _drag_was:
 		_drag_was = dragging_now
+		_top_sell_panel.visible = dragging_now and not board.dragging.has("source")
 		_play_sfx("pickup" if dragging_now else "drop")
 		if dragging_now:
 			_tooltip.hide_tooltip()
@@ -399,7 +410,7 @@ func _play_sfx(key: String) -> void:
 	if key != "" and _audio != null:
 		_audio.play_sfx(key)
 
-## 4 场景循环 BGM：大厅 lobby / 战中 boss|battle / 奇遇·整备·首领掉落 prep。
+## 4 场景循环 BGM：大厅 lobby / 战中 boss|battle / 营地·整备·首领掉落 prep。
 func _sync_bgm() -> void:
 	if _audio == null:
 		return
@@ -413,6 +424,9 @@ func _sync_bgm() -> void:
 func _finish_battle() -> void:
 	_drain_fx()
 	var res: String = str(run.sim.result)
+	if res == "win" and run.node_idx == 2 and not _settings.intro_done and not net.is_multiplayer():
+		_settings.intro_done = true
+		_save_settings()
 	run.on_battle_finished()
 	_play_sfx("victory" if res == "win" else "defeat")
 	_fight_launched = false
@@ -422,7 +436,7 @@ func _finish_battle() -> void:
 	if net.is_host_or_solo():
 		net.broadcast_snapshot(run.export_snapshot())
 
-## 阶段变化后：AI 队友自动完成个人奇遇成长 + 同步 BGM。
+## 阶段变化后：AI 队友自动完成个人营地成长 + 同步 BGM。
 func _after_phase_change() -> void:
 	if str(run.phase) == "personal_event" and net.is_host_or_solo():
 		AI.auto_handle_personal_events(run, net.ai_rows())
@@ -456,6 +470,10 @@ func _refresh_all() -> void:
 	_combat.visible = phase == "combat" and not bag_open and not net.in_lobby
 	_ev_stage_box.visible = phase in ENCOUNTER_PHASES and not net.in_lobby
 	_bag_btn.disabled = not (phase in R.EDIT_PHASES)
+	_bag_btn.visible = not _bag_btn.disabled
+	_gift_capsule.visible = _bag_btn.visible
+	for button in _speed_btns: button.visible = phase == "combat"
+	_restart_btn.visible = phase != "combat"
 	_sync_bag()
 	_sync_speed()
 	_sync_gift_capsule()
@@ -471,7 +489,7 @@ func _refresh_all() -> void:
 	_sync_drop_rects()
 	call_deferred("_sync_drop_rects")
 
-## 卖卡落点：全游戏唯一的顶栏落点，整备 / 奇遇 / 首领掉落 / 打开背包全程可用。
+## 卖卡落点：全游戏唯一的顶栏落点，整备 / 营地 / 首领掉落 / 打开背包全程可用。
 func _sync_drop_rects() -> void:
 	board.sell_drop_rect = _top_sell_panel.get_global_rect() if _top_sell_panel != null else Rect2()
 	if _bag_btn != null:
@@ -600,11 +618,11 @@ func _status(text_val: String, is_error: bool) -> void:
 	if _status_lbl != null:
 		_status_lbl.text = _fullwidth(text_val)
 		_status_lbl.add_theme_color_override("font_color", col)
-	if _enc_status != null and is_instance_valid(_enc_status):
-		_enc_status.text = _fullwidth(text_val)
+	if is_instance_valid(_enc_status):
+		_enc_status.text = _fullwidth(text_val) if is_error else ""
 		_enc_status.add_theme_color_override("font_color", col)
 
-# ── 顶部控制条（52px）：左 = 幕数/9格/复活币/战术传授，中 = 唯一卖卡落点，右 = 功能键 ──
+# ── 顶部控制条（52px）：左 = 幕数/三战/复活币/战术传授，中 = 唯一卖卡落点，右 = 功能键 ──
 func _build_bar() -> void:
 	var bar := _hbox(6)
 	bar.theme = _make_theme()
@@ -653,13 +671,14 @@ func _build_bar() -> void:
 	var sell_lbl := _top_sell_panel.get_child(0) as Label
 	if sell_lbl != null:
 		sell_lbl.add_theme_font_size_override("font_size", 15)
+	_top_sell_panel.hide()
 	add_child(_top_sell_panel)
 
 func _sync_gift_capsule() -> void:
 	if _gift_capsule_lbl == null or run == null:
 		return
 	var left: int = int(run.gifts_left)
-	_gift_capsule_lbl.text = _fullwidth("战术传授 %d/%d" % [left, run.ACT_GIFTS])
+	_gift_capsule_lbl.text = _fullwidth("战术传授 ×%d" % left)
 	_gift_capsule_lbl.add_theme_color_override("font_color", R.TEXT if left > 0 else R.MUTED)
 	_gift_capsule.add_theme_stylebox_override("panel", _sb(R.BUFF_RING if left > 0 else Color("#E2E8F0"), 10, R.GOLD if left > 0 else R.EDGE, 1, 2, 8))
 
@@ -727,7 +746,11 @@ func _on_restart() -> void:
 		_ev_row = -1
 		_encounter_sig = ""
 		net.in_lobby = false
-		run.new_run(-1)
+		# 新局恢复初始站位，操控权随英雄回到原位。
+		var previous := net.seats.duplicate()
+		for i in D.ROWS:
+			net.seats[D.HERO_ORDER.find(run.roster[i].hero_id)] = previous[i]
+		run.new_run(-1, false, run.difficulty)
 		run.selected_row = clampi(net.my_row(), 0, D.ROWS - 1)
 		_after_phase_change()
 		_reset_battle_state()
@@ -742,7 +765,7 @@ func _on_restart() -> void:
 	_fight_launched = false
 	_ev_row = -1
 	_encounter_sig = ""
-	run.new_run(-1)
+	run.new_run(-1, false, run.difficulty)
 	run.selected_row = _picked_row
 	_after_phase_change()
 	_reset_battle_state()
@@ -768,7 +791,7 @@ func _on_return_to_title() -> void:
 	_sync_bgm()
 	_refresh_all()
 
-# ── 右上角舞台（R.TOP_RIGHT_STAGE 644×124）：整备 / 战斗 / 奇遇简洁状态条 ──────
+# ── 右上角舞台（R.TOP_RIGHT_STAGE 644×124）：整备 / 战斗 / 营地简洁状态条 ──────
 func _build_upper() -> void:
 	_prep = HBoxContainer.new()
 	_prep.add_theme_constant_override("separation", 10)
@@ -789,7 +812,17 @@ func _build_upper() -> void:
 	_ev_stage_box.add_child(ev_h)
 	_ev_stage_lbl = _label("", 15, R.TEXT, 600, true)
 	ev_h.add_child(_ev_stage_lbl)
-	_ev_auto_btn = _btn("未完成角色自动选", "gold", 40.0)
+	_scout = _btn("查看敌阵", "ghost", 40.0)
+	_scout.toggle_mode = true
+	_scout.toggled.connect(func(on: bool) -> void:
+		board.scouting = on
+		_scout.text = "返回营地" if on else "查看敌阵"
+		_hide_tip()
+		_refresh_encounter()
+		board.queue_redraw())
+	_scout.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	ev_h.add_child(_scout)
+	_ev_auto_btn = _btn("全队自动", "gold", 40.0)
 	_ev_auto_btn.add_theme_font_size_override("font_size", 15)
 	_ev_auto_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
 	_ev_auto_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -804,16 +837,21 @@ func _build_upper() -> void:
 	_build_combat()
 	_combat.visible = false
 
-## 奇遇 / 首领掉落阶段：简洁提示 + （SOLO_ALL 奇遇期）「未完成角色自动选」快捷按钮。
+## 营地 / 首领掉落阶段：简洁提示 + （SOLO_ALL 营地期）「全队自动」快捷按钮。
 func _refresh_ev_stage() -> void:
 	if _ev_stage_lbl == null:
 		return
-	if str(run.phase) == "personal_event":
-		_ev_stage_lbl.text = _fullwidth("奇遇阶段 · 可随时按 B 打开技能书整理，或把不要的技能拖至顶部遗忘")
-		_ev_auto_btn.visible = net.mode == Net.Mode.SOLO_ALL
-	else:
-		_ev_stage_lbl.text = _fullwidth("首领掉落阶段 · 可随时按 B 打开技能书整理，或把技能拖至顶部遗忘")
-		_ev_auto_btn.visible = false
+	var camp: bool = run.phase == "personal_event"
+	_scout.visible = camp
+	if not camp: _scout.button_pressed = false
+	_ev_auto_btn.visible = camp and net.mode == Net.Mode.SOLO_ALL
+	if camp:
+		var boss := _boss_def()
+		var danger := PackedStringArray()
+		for col in boss.get("danger_cols", []): danger.append("C%d" % (col+1))
+		var threat: String = "冻结 " + "/".join(danger) if danger else str(boss.skills[0].name)
+		_ev_stage_lbl.text = "%s\n%s" % [boss.name, threat]
+	else: _ev_stage_lbl.text = "首领掉落"
 
 ## 整备：左半首领简报（名 / 破招盾 / 危险冻结列 / 状态提示），右半大号开战 CTA（零卖卡/传授框）。
 func _build_prep() -> void:
@@ -832,7 +870,7 @@ func _build_prep() -> void:
 	bv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	boss_card.add_child(bv)
 	var head := _hbox(8)
-	head.add_child(_label("下一关首领预警", 12, R.RED, 700))
+	head.add_child(_label("迎战", 12, R.RED, 700))
 	_boss_name = _label("", 20, R.TEXT, 700)
 	head.add_child(_boss_name)
 	bv.add_child(head)
@@ -840,8 +878,8 @@ func _build_prep() -> void:
 	bv.add_child(_boss_meta)
 	_status_lbl = _label("", 12, R.MUTED, 500, true)
 	left.add_child(_status_lbl)
-	_cta = _btn("开始团本战斗", "primary")
-	_cta.custom_minimum_size = Vector2(212.0, 0.0)
+	_cta = _btn("开战", "primary")
+	_cta.custom_minimum_size = Vector2(156.0, 0.0)
 	_cta.size_flags_horizontal = Control.SIZE_SHRINK_END
 	_cta.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_cta.add_theme_font_size_override("font_size", 22)
@@ -851,42 +889,6 @@ func _build_prep() -> void:
 
 ## 战斗：左列 360px 四英雄实时秒伤/伤害/治疗/承伤 + 血盾条；右列 260px 最近 4 条战报（总高 ≤ 104px 无滚动）。
 func _build_combat() -> void:
-	var left := VBoxContainer.new()
-	left.add_theme_constant_override("separation", 2)
-	left.custom_minimum_size = Vector2(360.0, 0.0)
-	left.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	left.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_combat.add_child(left)
-	for r: int in D.ROWS:
-		var row_box := VBoxContainer.new()
-		row_box.add_theme_constant_override("separation", 1)
-		row_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var line := _hbox(4)
-		var nm := _label("", 13, R.TEXT, 700)
-		nm.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-		nm.custom_minimum_size = Vector2(104.0, 0.0)
-		var st := _label("", 12, R.MUTED, 500, false, HORIZONTAL_ALIGNMENT_RIGHT)
-		line.add_child(nm)
-		line.add_child(st)
-		var bar := PanelContainer.new()
-		bar.add_theme_stylebox_override("panel", _sb(R.AXIS, 4, Color.TRANSPARENT, 0, 0, 0))
-		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		bar.custom_minimum_size = Vector2(0.0, 5.0)
-		bar.clip_contents = true
-		var fill := PanelContainer.new()
-		fill.add_theme_stylebox_override("panel", _sb(R.GREEN, 4, Color.TRANSPARENT, 0, 0, 0))
-		fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		bar.add_child(fill)
-		var sh := PanelContainer.new()
-		sh.add_theme_stylebox_override("panel", _sb(R.ICE, 4, Color.TRANSPARENT, 0, 0, 0))
-		sh.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		sh.visible = false
-		sh.set_anchors_preset(Control.PRESET_LEFT_WIDE)
-		bar.add_child(sh)
-		row_box.add_child(line)
-		row_box.add_child(bar)
-		left.add_child(row_box)
-		_intel_rows.append({"name": nm, "stats": st, "bar": bar, "fill": fill, "shield": sh})
 	var right := VBoxContainer.new()
 	right.add_theme_constant_override("separation", 2)
 	right.custom_minimum_size = Vector2(252.0, 0.0)
@@ -916,18 +918,32 @@ func _refresh_prep() -> void:
 	var sb: int = 0
 	for s: Dictionary in boss.get("skills", []):
 		sb = maxi(sb, int(s.get("shield_break", 0)))
-	var cols: Array[String] = []
-	for c: int in boss.get("danger_cols", []):
-		cols.append("C%d" % (int(c) + 1))
-	_boss_name.text = _fullwidth(str(boss.get("name", "首领")))
-	_boss_meta.text = _fullwidth("生命 %d · 破招盾 %d 格\n危险冻结列：%s" % [int(float(boss.get("hp", 0.0)) * float(run.boss_hp_mult)), sb, " / ".join(cols) if not cols.is_empty() else "无"])
+	var hints := PackedStringArray()
+	var danger: Array = boss.get("danger_cols", [])
+	for s: Dictionary in boss.skills:
+		match str(s.get("response_cond", "")):
+			"BOSS_DOT_GTE_50": hints.append("毒火满50净化")
+			"HERO_SHIELD_GTE_1000": hints.append("护盾满1000碎盾")
+			"PLAYER_LINKS_10": hints.append("跨行10次 · 减速最高频列" if s.id == "sentinel_jam_pulse" else "跨行10次干扰")
+		if not danger and str(s.target).begins_with("COLUMN_"):
+			danger = [int(str(s.target).get_slice("_", 1))]
+	if danger:
+		var next: Array = boss.get("phase2", {}).get("danger_cols", [])
+		var fmt := func(cs: Array): return "/".join(cs.map(func(c): return "C%d" % (c+1)))
+		hints.insert(0, "冻结 " + fmt.call(danger) + ("→" + fmt.call(next) if next else ""))
+	if hints.is_empty():
+		if run.node_idx == 2 and net.mode == Net.Mode.SOLO_AI and run.personal_events[0].choices.is_empty():
+			hints.append("点击敌技 · 冰霜箭对列冻结")
+		else: hints.append("点击敌技标记整列")
+	_boss_name.text = str(boss.name) + ("   ·   关注 C%d" % (run.focus_col+1) if run.focus_col >= 0 else "")
+	_boss_meta.text = "生命 %d%s\n%s" % [int(run.sim.boss.max_hp), " · 破招 %d 格" % sb if sb else "", "  ".join(hints)]
 	_sync_cta()
 
 func _sync_cta() -> void:
 	if _cta == null:
 		return
 	if not net.is_multiplayer() or net.mode == Net.Mode.HOST:
-		_cta.text = "开始团本战斗"
+		_cta.text = "开战"
 		_cta.disabled = str(run.phase) != "prep"
 	else:
 		_cta.text = "等待房主开始战斗"
@@ -969,45 +985,36 @@ func _refresh_encounter() -> void:
 		_encounter_panel.visible = false
 		_clear_panel(_encounter_panel)
 		return
-	if board.backpack_open:
-		# 奇遇期自由开合背包：仅临时隐藏（不清进度、不重建），关闭后原样恢复并露出背包抽屉。
+	if board.backpack_open or board.scouting:
+		# 营地期自由开合背包：仅临时隐藏（不清进度、不重建），关闭后原样恢复并露出背包抽屉。
 		_encounter_panel.visible = false
 		return
 	var phase: String = str(run.phase)
 	var sig: String = ""
 	if phase == "personal_event":
 		_ev_row = _pick_event_row()
-		if net.mode == Net.Mode.SOLO_ALL and _ev_row >= 0 and int(run.selected_row) != _ev_row:
+		if _ev_row >= 0:
 			run.selected_row = _ev_row
 		var ev: Dictionary = run.personal_events[_ev_row] if _ev_row >= 0 and _ev_row < run.personal_events.size() else {}
 		var gold: int = int(run.roster[_ev_row].get("gold", 0)) if _ev_row >= 0 and _ev_row < run.roster.size() else 0
-		sig = "%s|%d|%d|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s" % [phase, int(run.node_idx), int(run.selected_row), _ev_row, net.mode, str(ev.get("done", false)), str(ev.get("picked", "")), str(ev.get("sub_kind", "")), str(ev.get("choices", [])), str(ev.get("sub_options", [])), str(ev.get("rerolls_left", 0)), str(ev.get("enchant_id", "")), gold]
+		sig = str([run.node_idx, _ev_row, ev, gold, run.roster[_ev_row].hero_id, run.row_items(_ev_row), run.stash_of(_ev_row), run.personal_events.map(func(e): return e.done)])
 	else:
 		var d: Dictionary = run.boss_drop
 		sig = "%s|%d|%d|%s|%s" % [phase, int(run.node_idx), int(run.selected_row), str(d.get("item_id", "")), str(d.get("tier", 0))]
-	if _ev_row >= 0 and phase == "personal_event":
-		sig += str(run.roster[_ev_row].hero_id)
-		if run.personal_events[_ev_row].get("sub_kind") == "trainer":
-			sig += str(run.row_items(_ev_row))
 	if sig != _encounter_sig:
 		_encounter_sig = sig
 		_build_encounter_content()
 	_encounter_panel.visible = true
 
-## 个人奇遇当前行：单人全控优先当前选中行，否则回落到首个未完成行。
+## 优先保持手选角色，只在本人的未完成营地间切换。
 func _pick_event_row() -> int:
-	if net.mode == Net.Mode.SOLO_ALL:
-		var cur: int = clampi(int(run.selected_row), 0, D.ROWS - 1)
-		if cur < run.personal_events.size() and not bool(run.personal_events[cur].get("done", false)):
-			return cur
-	else:
-		var mine: int = net.my_row()
-		if mine >= 0 and mine < run.personal_events.size():
-			return mine
-	for r: int in D.ROWS:
-		if r < run.personal_events.size() and not bool(run.personal_events[r].get("done", false)):
+	var cur: int = run.selected_row
+	if _row_controllable(cur) and not run.personal_events[cur].done:
+		return cur
+	for r in D.ROWS:
+		if _row_controllable(r) and not run.personal_events[r].done:
 			return r
-	return -1
+	return cur if _row_controllable(cur) else net.my_row()
 
 func _build_encounter_content() -> void:
 	_enc_status = null
@@ -1038,16 +1045,16 @@ func _enc_left(parent: Node) -> VBoxContainer:
 	p.add_child(v)
 	return v
 
-func _enc_top(parent: Node, title: String, color: Color = R.TEXT) -> HBoxContainer:
+func _enc_top(parent: Node, title: String, color: Color = R.TEXT, height: float = 34.0) -> HBoxContainer:
 	var h := _hbox(8)
-	h.custom_minimum_size = Vector2(0.0, 34.0)
+	h.custom_minimum_size = Vector2(0.0, height)
 	h.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	parent.add_child(h)
 	h.add_child(_label(title, 18, color, 700))
 	return h
 
-func _enc_action(parent: Node, text_val: String, kind: String, cb: Callable, enabled: bool = true) -> Button:
-	var b := _btn(text_val, kind, 34.0)
+func _enc_action(parent: Node, text_val: String, kind: String, cb: Callable, enabled: bool = true, height: float = 26.0) -> Button:
+	var b := _btn(text_val, kind, height)
 	b.add_theme_font_size_override("font_size", 14)
 	b.size_flags_horizontal = Control.SIZE_SHRINK_END
 	b.disabled = not enabled
@@ -1071,19 +1078,23 @@ func _add_enc_status(parent: Node) -> void:
 	sp.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(sp)
-	_enc_status = _label(_status_txt, 16, R.RED if _status_err else R.TEXT, 700, true)
+	_enc_status = _label(_status_txt if _status_err else "", 14, R.RED, 600)
+	_enc_status.clip_text = true
+	_enc_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	parent.add_child(_enc_status)
 
 func _build_event_side(box: Node, row: int) -> void:
 	var v := _enc_left(box)
-	if row < 0 or row >= D.ROWS or row >= run.roster.size():
-		v.add_child(_label("本轮奇遇已全部完成", 15, R.MUTED, 700, true))
+	if row < 0 or row >= D.ROWS or row >= run.roster.size() or row >= run.personal_events.size():
+		v.add_child(_label("本轮营地已全部完成", 15, R.MUTED, 700, true))
 		return
 	var info: Dictionary = run.roster[row]
-	v.add_child(_label("个人奇遇 · %d号 %s" % [row + 1, _hero_name(row)], 16, R.TEXT, 700))
-	v.add_child(_label("Lv.%d · %d金" % [int(info.get("level", 1)), int(info.get("gold", 0))], 14, R.GOLD, 700))
-	var solo_all: bool = net.mode == Net.Mode.SOLO_ALL
-	if solo_all:
+	var can: bool = _row_controllable(row)
+	var done: bool = bool(run.personal_events[row].get("done", false))
+	v.add_child(_label("%d号 · %s" % [row + 1, _hero_name(row)], 16, R.TEXT, 700))
+	var perks := (" · 6折" if info.discount else "") + (" · 首刷免费" if info.free_reroll else "")
+	v.add_child(_label("Lv.%d · %d金%s" % [info.level, info.gold, perks], 14, R.GOLD, 700))
+	if net.mode == Net.Mode.SOLO_ALL or not net.extra_rows().is_empty():
 		var grid := GridContainer.new()
 		grid.columns = 2
 		grid.add_theme_constant_override("h_separation", 4)
@@ -1092,15 +1103,30 @@ func _build_event_side(box: Node, row: int) -> void:
 		grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		v.add_child(grid)
 		for r: int in D.ROWS:
-			var done: bool = r < run.personal_events.size() and bool(run.personal_events[r].get("done", false))
-			var b := _btn("%d号%s" % [r + 1, "✓" if done else ""], "primary" if (r == row and not done) else "ghost", 28.0)
+			if not _row_controllable(r): continue
+			var d: bool = r < run.personal_events.size() and bool(run.personal_events[r].get("done", false))
+			var b := _btn("%d号%s" % [r + 1, "✓" if d else ""], "primary" if (r == row and not d) else "ghost", 28.0)
 			b.add_theme_font_size_override("font_size", 13)
-			b.disabled = done
+			b.disabled = d
 			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			b.pressed.connect(_on_event_tab.bind(r))
 			grid.add_child(b)
-	else:
-		v.add_child(_label("我操控的角色" if _row_controllable(row) else "等待其他真人队员…", 12, R.CYAN.darkened(0.25), 600, true))
+	var auto := _btn("本行自动", "ghost", 28.0)
+	auto.add_theme_font_size_override("font_size", 13)
+	auto.tooltip_text = "仅自动处理当前角色"
+	auto.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	auto.disabled = not can or done
+	auto.pressed.connect(func() -> void: _dispatch_action({"type": "camp_auto", "row": row}))
+	var actions := _hbox(4)
+	v.add_child(actions)
+	actions.add_child(auto)
+	if net.mode == Net.Mode.SOLO_ALL:
+		var rest := _btn("其余自动", "ghost", 28.0)
+		rest.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rest.add_theme_font_size_override("font_size", 13)
+		rest.disabled = run.personal_events.filter(func(e): return not e.done).size() < 2
+		rest.pressed.connect(func() -> void: _dispatch_action({"type":"auto_others", "row":row}))
+		actions.add_child(rest)
 	_add_enc_status(v)
 
 func _build_event_main(box: Node, row: int) -> void:
@@ -1111,51 +1137,75 @@ func _build_event_main(box: Node, row: int) -> void:
 	right.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(right)
 	if row < 0 or row >= run.personal_events.size():
-		right.add_child(_label("本轮奇遇已全部完成", 17, R.MUTED, 700, true))
+		right.add_child(_label("本轮营地已全部完成", 17, R.MUTED, 700, true))
 		return
 	var ev: Dictionary = run.personal_events[row]
 	if bool(ev.get("done", false)):
-		right.add_child(_label("本轮奇遇已完成：%s" % str(ev.get("result_text", "")), 18, R.CYAN.darkened(0.25), 700, true))
+		right.add_child(_label("已就绪 · 等待队友", 18, R.CYAN.darkened(0.25), 700, true))
 		return
-	match str(ev.get("sub_kind", "")):
-		"shop_visit":
-			_enc_shop(right, ev, row)
-		"trainer", "skill_trainer":
-			_enc_trainer(right, ev, row)
-		"altar_enchant":
-			_enc_altar(right, ev, row)
-		"blacksmith":
-			_enc_blacksmith(right, ev, row)
-		"cross_class":
-			_enc_cross(right, ev, row)
-		_:
-			_enc_choices(right, ev, row)
-
-## 类别语义色：商店晴蓝 / 导师紫 / 附魔祭坛橙 / 锻造金 / 永久微加成绿 / 经典奇遇青。
-func _choice_style(id: String) -> Array:
-	match id:
-		"shop_role", "shop_support", "shop_heavy", "shop_cross", "shop_high":
-			return [R.CYAN, "商店"]
-		"trainer_offense", "trainer_defense", "trainer_tempo", "skill_trainer", "class_mentor":
-			return [R.VIOLET, "导师"]
-		"altar_enchant":
-			return [R.BURN, "附魔祭坛"]
-		"blacksmith":
-			return [R.GOLD, "锻造升阶"]
-		"event_forge_buff", "event_apothecary", "raid_supply", "event_war_horn", "event_field_medic":
-			return [R.GREEN, "永久加成"]
-		"event_relic_vault":
-			return [R.GOLD, "秘宝奇遇"]
-		"event_tactical_drill":
-			return [Color("#0891B2"), "战术奇遇"]
-	return [Color("#0891B2"), "经典奇遇"]
-
-func _enc_choices(right: Node, ev: Dictionary, row: int) -> void:
+	# 已选奖励、尚未领取：子选项独占主区；领取后回到“商店 + 奖励结果/完成”的同屏营地。
+	if not bool(ev.get("reward_done", false)) and str(ev.get("picked", "")) != "":
+		match str(ev.get("sub_kind", "")):
+			"trainer", "skill_trainer":
+				_enc_trainer(right, ev, row)
+			"altar_enchant":
+				_enc_altar(right, ev, row)
+			"blacksmith":
+				_enc_blacksmith(right, ev, row)
+			"cross_class":
+				_enc_cross(right, ev, row)
+			_:
+				right.add_child(_label("请先领取免费奖励", 15, R.MUTED, 600, true))
+		return
 	var h := _hbox(10)
 	h.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	right.add_child(h)
-	for id_v: Variant in ev.get("choices", []):
+	var shop_col := VBoxContainer.new()
+	shop_col.custom_minimum_size = Vector2(720.0, 0.0)
+	shop_col.add_theme_constant_override("separation", 6)
+	shop_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(shop_col)
+	_enc_shop(shop_col, ev, row)
+	var reward_col := VBoxContainer.new()
+	reward_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	reward_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	reward_col.add_theme_constant_override("separation", 6)
+	reward_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(reward_col)
+	_enc_reward(reward_col, ev, row)
+
+func _choice_style(id: String) -> Array:
+	match id:
+		"blacksmith", "event_relic_vault", "mystery_item", "cross_class": return [R.GOLD, "技能"]
+		"altar_enchant": return [R.BURN, "附魔"]
+		"rest": return [R.GREEN, "生命"]
+		"trainer_offense", "trainer_defense", "trainer_tempo", "skill_trainer", "class_mentor": return [R.VIOLET, "天赋"]
+	return [R.CYAN, "补给"]
+
+## 免费奖励栏：未领取→三选一；领取后→结果 + “完成”（原 leave 事件，结算后仍可到左侧商店购物）。
+func _enc_reward(right: Node, ev: Dictionary, row: int) -> void:
+	var done: bool = bool(ev.get("reward_done", false))
+	var head := _enc_top(right, "已领取" if done else "奖励 · 三选一", R.CYAN.darkened(0.2) if done else R.TEXT, 26.0)
+	if done:
+		_enc_action(head, "准备完成", "primary", func() -> void: _dispatch_action({"type": "leave_personal_event", "row": row}), _row_controllable(row))
+		var p := PanelContainer.new()
+		p.add_theme_stylebox_override("panel", _sb(R.SURFACE_ALT, 10, R.EDGE, 1, 8, 12))
+		p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		p.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		p.add_child(_label(str(ev.get("result_text", "")), 15, R.TEXT, 600, true))
+		right.add_child(p)
+		return
+	_enc_choices(right, ev, row)
+
+func _enc_choices(right: Node, ev: Dictionary, row: int, shop := false) -> void:
+	var can: bool = _row_controllable(row)
+	var h := _hbox(8)
+	h.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	right.add_child(h)
+	for id_v: Variant in ev["shop_choices" if shop else "choices"]:
 		var id: String = str(id_v)
 		var def: Dictionary = D.PERSONAL_EVENTS.get(id, {})
 		var st: Array = _choice_style(id)
@@ -1164,12 +1214,21 @@ func _enc_choices(right: Node, ev: Dictionary, row: int) -> void:
 		card.tag = str(st[1])
 		card.accent = st[0]
 		card.body = str(def.get("desc", ""))
-		card.hint = "单击选择"
-		card.custom_minimum_size = Vector2(0.0, 238.0)
+		if shop:
+			var pool: Array = run.event_shop_pool(row, id)
+			card.tag = "%d 件" % mini(pool.size(), 4 if id == "shop_role" else 3)
+			card.accent = {"shop_burn":R.BURN, "shop_poison":R.POISON, "shop_enchant":R.VIOLET, "shop_role":R.GOLD, "shop_ammo":R.GOLD, "shop_healer":R.GREEN, "shop_melee":R.RED}.get(id, R.ICE)
+			if id in RMRun.SHOP_TIER: card.accent = D.TIER_COLORS[RMRun.SHOP_TIER[id]]
+			if id == "shop_role": card.body = "出售%s技能" % _hero_name(row)
+			if not pool.is_empty(): card.sample = pool[pool.size() / 2]
+		card.enabled = can
+		card.custom_minimum_size = Vector2(0.0, 196.0)
 		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		card.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		card.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		if not can:
+			card.modulate = Color(1, 1, 1, 0.6)
 		h.add_child(card)
-		card.clicked.connect(func() -> void: _dispatch_action({"type": "personal_event", "row": row, "event_id": id}))
+		card.clicked.connect(func() -> void: _dispatch_action({"type": "choose_shop" if shop else "personal_event", "row": row, "event_id": id}))
 
 ## 统一悬停入口：鼠标移入卡片显示悬浮窗，移出即隐藏；带 right_clicked 信号的卡片右键打开大号检视。
 func _tip(target: Control, info: Dictionary) -> void:
@@ -1211,7 +1270,7 @@ func _shelf(parent: Node, children: Array[Control], max_w: float = 1640.0) -> HB
 	var gaps: float = 8.0 * float(children.size() - 1)
 	var k: float = minf(1.0, (max_w - gaps) / maxf(1.0, total))
 	for c: Control in children:
-		c.custom_minimum_size *= k
+		c.custom_minimum_size.x *= k
 		hb.add_child(c)
 	return hb
 
@@ -1220,11 +1279,17 @@ func _enc_shop(right: Node, ev: Dictionary, row: int) -> void:
 	var left: int = int(ev.get("rerolls_left", 0))
 	var gold: int = int(run.roster[row].get("gold", 0))
 	var can: bool = _row_controllable(row)
-	var shop_name: String = str(D.PERSONAL_EVENTS.get(str(ev.get("shop_kind", "")), {}).get("name", "商店"))
-	var head := _enc_top(right, shop_name)
-	_enc_action(head, "刷新 %d金（剩 %d 次）" % [cost, left], "ghost", func() -> void: _dispatch_action({"type": "reroll_event_shop", "row": row}), can and left > 0 and gold >= cost)
-	_enc_action(head, "离开商店", "primary", func() -> void: _dispatch_action({"type": "leave_personal_event", "row": row}), can)
-	var opts: Array = ev.get("sub_options", [])
+	var kind: String = str(ev.get("shop_kind", ""))
+	if kind == "":
+		_enc_top(right, "商店 · 三选一", R.TEXT, 26.0)
+		_enc_choices(right, ev, row, true)
+		return
+	var shop_name: String = str(D.PERSONAL_EVENTS.get(kind, {}).get("name", "商店"))
+	if bool(run.roster[row].get("discount", false)): shop_name += " · 6 折"
+	var free_now: bool = cost == 0 or bool(run.roster[row].get("free_reroll", false))
+	var head := _enc_top(right, shop_name, R.TEXT, 26.0)
+	_enc_action(head, ("免费刷新" if free_now else "刷新 %d 金" % cost) + " · %d" % left, "ghost", func() -> void: _dispatch_action({"type": "reroll_event_shop", "row": row}), can and left > 0 and (free_now or gold >= cost))
+	var opts: Array = ev.get("shop_offers", [])
 	var slots: Array[Control] = []
 	for i: int in opts.size():
 		var o: Dictionary = opts[i]
@@ -1236,17 +1301,17 @@ func _enc_shop(right: Node, ev: Dictionary, row: int) -> void:
 		s.double_clicked.connect(func() -> void: _dispatch_action({"type": "buy_event_offer", "row": row, "offer": i}))
 		s.drag_enabled = can
 		s.drag_started.connect(func(_c: Control) -> void: _drag_event_offer(row, i))
-		_tip(s, {"kind": "offer", "item_id": id, "tier": int(o.get("tier", 0)), "price": price, "upgrade": s.can_upgrade})
+		_tip(s, {"kind": "offer", "item_id": id, "tier": int(o.get("tier", 0)), "price": price, "upgrade": s.can_upgrade, "enchant": o.get("enchant", "")})
 		slots.append(s)
-	_shelf(right, slots)
+	_shelf(right, slots, 700.0)
 	if slots.is_empty():
-		right.add_child(_label("货架已空 · 可刷新或离开商店", 14, R.MUTED, 600, true))
+		right.add_child(_label("已售罄", 14, R.MUTED, 600, true))
 
 func _drag_event_offer(row: int, idx: int) -> void:
 	if not _row_controllable(row) or row < 0 or row >= run.personal_events.size():
 		return
 	_hide_tip()
-	var opts: Array = run.personal_events[row].get("sub_options", [])
+	var opts: Array = run.personal_events[row].get("shop_offers", [])
 	var o: Dictionary = opts[idx] if idx >= 0 and idx < opts.size() else {}
 	var id: String = str(o.get("item_id", ""))
 	if not D.ITEMS.has(id):
@@ -1254,21 +1319,17 @@ func _drag_event_offer(row: int, idx: int) -> void:
 	if int(run.roster[row].get("gold", 0)) < run.offer_price(o, row):
 		_status("金币不足，无法拖拽研习该技能", true)
 		return
-	board.begin_external_drag({"source": "event_shop_offer", "kind": "event_shop_offer", "row": row, "offer_idx": idx, "owner_row": row, "item_id": id, "tier": int(o.get("tier", 0)), "size": clampi(int(D.ITEMS[id].get("size", 1)), 1, 3)})
+	board.begin_external_drag({"source": "event_shop_offer", "kind": "event_shop_offer", "row": row, "offer_idx": idx, "owner_row": row, "enchant": o.get("enchant", ""), "item_id": id, "tier": int(o.get("tier", 0)), "size": clampi(int(D.ITEMS[id].get("size", 1)), 1, 3)})
 
 func _enc_trainer(right: Node, ev: Dictionary, row: int) -> void:
 	var tid: String = str(ev.get("trainer_id", ""))
 	var tdef: Dictionary = D.TRAINERS.get(tid, {})
 	var tags: Array = tdef.get("tags", [])
-	var tag: String = "、".join(tags) if not tags.is_empty() else "全机制族"
+	var tag: String = "、".join(tags)
 	var title: String = str(tdef.get("name", D.PERSONAL_EVENTS.get(tid, {}).get("name", "天赋导师")))
-	var cost: int = int(ev.get("reroll_cost", D.REROLL_COST))
-	var left: int = int(ev.get("rerolls_left", 0))
-	var gold: int = int(run.roster[row].get("gold", 0))
 	var can: bool = _row_controllable(row)
-	var head := _enc_top(right, "%s · %s" % [title, tag])
-	_enc_action(head, "重掷 %d金（剩 %d 次）" % [cost, left], "ghost", func() -> void: _dispatch_action({"type": "reroll_event_trainer", "row": row}), can and left > 0 and gold >= cost)
-	_enc_action(head, "离开导师", "primary", func() -> void: _dispatch_action({"type": "leave_personal_event", "row": row}), can)
+	var head := _enc_top(right, title + (" · " + tag if tag else ""), R.TEXT, 26.0)
+	_enc_action(head, "重掷 %d 金" % D.REROLL_COST, "ghost", func(): _dispatch_action({"type":"reroll_event_trainer","row":row}), can and ev.trainer_left > 0 and run.roster[row].gold >= D.REROLL_COST)
 	var h := _hbox(8)
 	h.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -1292,21 +1353,13 @@ func _enc_trainer(right: Node, ev: Dictionary, row: int) -> void:
 		if up:
 			card.badge = "▲ 升阶 %s→%s" % [D.TIER_NAMES[cur], D.TIER_NAMES[mini(cur + 1, 3)]]
 			card.badge_col = R.BUFF_RING
-		card.hint = "单击升阶（免费）" if up else "单击习得（免费）"
-		if sid in ["skill_caster_inferno", "skill_caster_arcane_echo", "skill_steel_honing", "skill_snowstorm", "skill_melee_bloodlust", "skill_melee_parry_stance"]:
-			var category := "SPELL" if sid.begins_with("skill_caster_") else "WEAPON"
-			var count := 0
-			for it in run.row_items(row):
-				var item: Dictionary = D.ITEMS[it.item_id]
-				if item.category != category: continue
-				if sid == "skill_caster_inferno" and not E.item_has_native_dmg(it.item_id): continue
-				if sid == "skill_caster_arcane_echo" and item.trigger_mode != "CD": continue
-				count += 1
-			card.hint += " · 当前装备匹配 %d 件" % count
+		card.hint = "免费升阶" if up else "免费习得"
+		var count := AI.matching_items(run, row, sid)
+		if count >= 0: card.hint += " · 匹配 %d 件" % count
 		card.enabled = can
-		card.custom_minimum_size = Vector2(0.0, 232.0)
+		card.custom_minimum_size = Vector2(0.0, 196.0)
 		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		card.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		card.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		if not can:
 			card.modulate = Color(1, 1, 1, 0.6)
 		h.add_child(card)
@@ -1317,8 +1370,7 @@ func _enc_altar(right: Node, ev: Dictionary, row: int) -> void:
 	var en: Dictionary = D.ENCHANTS.get(str(ev.get("enchant_id", "")), {})
 	var ec: Color = en.get("color", R.TEXT)
 	var can: bool = _row_controllable(row)
-	var head := _enc_top(right, "%s · 【%s】" % [str(en.get("altar", "附魔祭坛")), str(en.get("name", ""))], ec.darkened(0.15))
-	_enc_action(head, "跳过离开", "ghost", func() -> void: _dispatch_action({"type": "leave_personal_event", "row": row}), can)
+	_enc_top(right, "%s · %s" % [str(en.get("altar", "附魔祭坛")), str(en.get("name", ""))], ec.darkened(0.15), 26.0)
 	right.add_child(_label(str(en.get("desc", "")), 13, ec.darkened(0.25), 600, true))
 	var slots: Array[Control] = []
 	for uid_v: Variant in ev.get("sub_options", []):
@@ -1339,9 +1391,7 @@ func _enc_altar(right: Node, ev: Dictionary, row: int) -> void:
 
 func _enc_blacksmith(right: Node, ev: Dictionary, row: int) -> void:
 	var can: bool = _row_controllable(row)
-	var head := _enc_top(right, "技能大师 · 锻造升阶")
-	_enc_action(head, "跳过离开", "ghost", func() -> void: _dispatch_action({"type": "leave_personal_event", "row": row}), can)
-	right.add_child(_label("点击任意技能免费提升 1 个品阶（已有附魔保留）", 13, R.MUTED, 600, true))
+	_enc_top(right, "选择技能升阶", R.TEXT, 26.0)
 	var slots: Array[Control] = []
 	for uid_v: Variant in ev.get("sub_options", []):
 		var uid: int = int(uid_v)
@@ -1363,8 +1413,8 @@ func _enc_blacksmith(right: Node, ev: Dictionary, row: int) -> void:
 
 func _enc_cross(right: Node, ev: Dictionary, row: int) -> void:
 	var can: bool = _row_controllable(row)
-	_enc_top(right, "跨职秘传")
-	right.add_child(_label("悬停查看详情 · 双击习得 · 拖拽直落下方本角色技能轴或技能书", 13, R.MUTED, 600, true))
+	_enc_top(right, "跨职秘传 · 选择技能", R.TEXT, 26.0)
+	right.add_child(_label("双击或拖入本行", 13, R.MUTED, 600, true))
 	var opts: Array = ev.get("sub_options", [])
 	var slots: Array[Control] = []
 	for i: int in opts.size():
@@ -1464,7 +1514,7 @@ func _drag_drop() -> void:
 	board.begin_external_drag({"source": "boss_drop", "owner_row": int(run.selected_row), "item_id": id, "tier": int(d.get("tier", 0)), "size": clampi(int(D.ITEMS[id].get("size", 1)), 1, 3)})
 
 func _on_event_tab(r: int) -> void:
-	if r < 0 or r >= D.ROWS or r >= run.personal_events.size() or bool(run.personal_events[r].get("done", false)):
+	if not _row_controllable(r) or r < 0 or r >= run.personal_events.size() or run.personal_events[r].done:
 		return
 	run.selected_row = r
 	_refresh_all()
@@ -1496,40 +1546,7 @@ func _refresh_combat() -> void:
 	var sim: RefCounted = run.sim
 	if sim == null:
 		return
-	var sec: float = maxf(float(sim.time), 0.01)
-	var total: int = 0
-	for r: int in _intel_rows.size():
-		if r >= sim.heroes.size():
-			continue
-		var row: Dictionary = _intel_rows[r]
-		var h: Dictionary = sim.heroes[r]
-		var dmg: int = int(h.get("dmg_done", 0))
-		total += dmg
-		var hc: Color = h.get("theme_color", R.CYAN)
-		if hc.get_luminance() > 0.5:
-			hc = hc.darkened(0.25)
-		_set_label(row["name"], "%d号位 · %s" % [r + 1, str(h.get("name", ""))], hc)
-		(row["stats"] as Label).text = "秒伤 %.0f · 伤 %d · 疗 %d · 承 %d" % [float(dmg) / sec, dmg, int(h.get("heal_done", 0)), int(h.get("tank_absorbed", 0))]
-		var mx: float = maxf(1.0, float(h.get("max_hp", 1.0)))
-		var hp: float = clampf(float(h.get("hp", 0.0)) / mx, 0.0, 1.0)
-		var bar: PanelContainer = row["bar"]
-		var bw: float = maxf(1.0, bar.size.x)
-		var bh: float = maxf(1.0, bar.size.y)
-		var fill: PanelContainer = row["fill"]
-		fill.add_theme_stylebox_override("panel", _sb(R.GREEN if hp >= 0.35 else R.RED, 4, Color.TRANSPARENT, 0, 0, 0))
-		var fw: float = clampf(bw * hp, 0.0, bw)
-		fill.position = Vector2.ZERO
-		fill.size = Vector2(fw, bh)
-		var sh: PanelContainer = row["shield"]
-		var sk: float = clampf(float(h.get("shield", 0.0)) / mx, 0.0, 1.0)
-		sh.visible = sk > 0.0
-		var sw: float = clampf(minf(fw, bw * sk), 0.0, bw)
-		sh.position = Vector2(clampf(bw * hp, 0.0, maxf(0.0, bw - sw)), 0.0)
-		sh.size = Vector2(sw, bh)
-	var links: int = 0
-	for h: Dictionary in sim.heroes:
-		links += int(h.get("link_triggers", 0))
-	_intel_total.text = "%d 伤 · 联动 %d 次" % [total, links]
+	_intel_total.text = "%.1f 秒 · 跨行联动 %d 次" % [float(sim.time), int(sim._vert_links)]
 	_refresh_log()
 
 func _refresh_log() -> void:
@@ -1562,8 +1579,10 @@ func _on_action_done() -> void:
 	if net.mode == Net.Mode.HOST:
 		net.broadcast_snapshot(run.export_snapshot())
 
-func _on_hero_selected(_row: int) -> void:
-	_refresh_all()
+func _on_hero_selected(row: int) -> void:
+	if _row_controllable(row):
+		run.selected_row = row
+		_refresh_all()
 
 func _on_hover_changed(info: Dictionary) -> void:
 	if (board != null and not board.dragging.is_empty()) or _tooltip.is_inspect_open():
@@ -1574,7 +1593,7 @@ func _on_hover_changed(info: Dictionary) -> void:
 		return
 	_tooltip.show_info(info, info.get("rect", Rect2()), run, run.sim)
 
-## 全局右键检视入口（棋盘/首领盘与所有商店/奇遇/掉落/祭坛/锻造/导师卡共用）。
+## 全局右键检视入口（棋盘/首领盘与所有商店/营地/掉落/祭坛/锻造/导师卡共用）。
 func _on_inspect(info: Dictionary) -> void:
 	_audio.play_sfx("panel")
 	_tooltip.hide_tooltip()
@@ -1625,6 +1644,8 @@ func _on_gift_cancelled() -> void:
 # ── 动作路由（单机直接执行 / 联机房主权威）────────────────────────────────────
 func _dispatch_action(action: Dictionary) -> void:
 	_hide_tip()
+	if not action.has("node"):
+		action["node"] = int(run.node_idx)
 	if net.mode == Net.Mode.CLIENT:
 		net.send_action(action)
 		return
@@ -1632,6 +1653,8 @@ func _dispatch_action(action: Dictionary) -> void:
 
 func _exec_action(peer_id: int, action: Dictionary) -> void:
 	_hide_tip()
+	if run.phase not in R.EDIT_PHASES or (action.has("node") and int(action["node"]) != int(run.node_idx)):
+		return
 	var kind: String = str(action.get("type", ""))
 	var merged_before: int = int(run.last_merged_uid)
 	var ok: bool = false
@@ -1642,6 +1665,17 @@ func _exec_action(peer_id: int, action: Dictionary) -> void:
 	if net.mode == Net.Mode.SOLO_ALL and run.phase == "personal_event" and action.has("row") and event_row != _ev_row:
 		return
 	match kind:
+		"focus":
+			var col := int(action.get("col", -1))
+			if run.phase not in ["prep", "personal_event"] or col < 0 or col >= D.MAX_SLOTS: return
+			run.focus_col = -1 if run.focus_col == col else col
+			if run.node_idx == 2 and net.mode == Net.Mode.SOLO_AI and run.personal_events[0].choices.is_empty() and col in [2,3,4,5]:
+				run.focus_col = 3 if col < 4 else 4
+				for card in run.loadout:
+					if card.item_id == "item_frost_bolt" and card.row >= 0 and card.col != run.focus_col:
+						run.move_item(card.uid, card.row, run.focus_col)
+						break
+			ok = true
 		"sell":
 			var uid: int = int(action.get("uid", -1))
 			var it: Dictionary = run.find_item(uid)
@@ -1657,7 +1691,7 @@ func _exec_action(peer_id: int, action: Dictionary) -> void:
 			var to_row: int = int(action.get("to_row", -1))
 			var it2: Dictionary = run.find_item(uid2)
 			var owner: int = int(it2.get("owner_row", it2.get("row", -1))) if not it2.is_empty() else -1
-			var perm: bool = _can_act_row(peer_id, owner) or (not it2.is_empty() and _can_act_row(peer_id, to_row))
+			var perm: bool = _can_act_row(peer_id, owner) or (owner in net.ai_rows() and _can_act_row(peer_id, to_row))
 			if perm:
 				ok = run.move_item(uid2, to_row, int(action.get("to_col", 0)))
 				if ok and bool(action.get("to_bag", false)):
@@ -1671,11 +1705,21 @@ func _exec_action(peer_id: int, action: Dictionary) -> void:
 			var r2: int = int(action.get("r2", -1))
 			if _can_act_row(peer_id, r1) or _can_act_row(peer_id, r2):
 				ok = run.swap_rows(r1, r2)
+				if ok:
+					if net.is_multiplayer() and run.selected_row in [r1, r2]:
+						run.selected_row = r2 if run.selected_row == r1 else r1
+					net.swap_seats(r1, r2)
+					if net.mode == Net.Mode.SOLO_AI and net.my_row() >= 0:
+						_picked_row = net.my_row()
+					_after_phase_change()
 		"cond":
 			var uid3: int = int(action.get("uid", -1))
 			var it3: Dictionary = run.find_item(uid3)
 			ok = not it3.is_empty() and _can_act_row(peer_id, int(it3.get("owner_row", it3.get("row", -1)))) and run.set_item_condition(uid3, str(action.get("cond", "")))
 			msg = "已切换触发条件" if ok else "无法切换触发条件"
+		"choose_shop":
+			if _can_act_row(peer_id, event_row):
+				ok = run.choose_event_shop(event_row, str(action.get("event_id", "")))
 		"personal_event", "personal_sub":
 			if _can_act_row(peer_id, event_row):
 				if kind == "personal_event":
@@ -1685,12 +1729,18 @@ func _exec_action(peer_id: int, action: Dictionary) -> void:
 				if ok:
 					msg = _done_msg(event_row, event)
 					_after_phase_change()
-		"personal_auto_rest":
-			if net.mode == Net.Mode.SOLO_ALL and run.phase == "personal_event":
-				AI.auto_handle_personal_events(run, range(D.ROWS))
-				msg = "上一轮剩余奇遇已由 AI 处理"
-				_after_phase_change()
-				ok = true
+		"camp_auto", "personal_auto_rest", "auto_others":
+			if run.phase != "personal_event": return
+			var pending := []
+			if kind == "camp_auto":
+				if event.is_empty() or event.done or not _can_act_row(peer_id, event_row): return
+				pending.append(event_row)
+			elif net.mode == Net.Mode.SOLO_ALL:
+				pending = range(D.ROWS).filter(func(i): return not run.personal_events[i].done and (kind != "auto_others" or i != event_row))
+			else: return
+			AI.auto_handle_personal_events(run, pending)
+			_after_phase_change()
+			ok = true
 		"boss_drop_assign":
 			var tr: int = int(action.get("row", -1))
 			if net.is_host_or_solo() and peer_id == net.local_peer_id:
@@ -1752,10 +1802,10 @@ func _exec_action(peer_id: int, action: Dictionary) -> void:
 				msg = "该行不由你操控"
 		"buy_event_offer", "buy_event_offer_at":
 			var index: int = int(action.get("offer", -1))
-			var options: Array = event.get("sub_options", [])
+			var options: Array = event.get("shop_offers", [])
 			if not _can_act_row(peer_id, event_row):
 				msg = "该行不由你操控"
-			elif index >= 0 and index < options.size() and event.get("sub_kind") == "shop_visit":
+			elif index >= 0 and index < options.size():
 				var id: String = options[index].get("item_id", "")
 				if id.is_empty(): return
 				if kind == "buy_event_offer":
@@ -1795,7 +1845,7 @@ func _exec_action(peer_id: int, action: Dictionary) -> void:
 					msg = _done_msg(lr, event)
 					_after_phase_change()
 				else:
-					msg = "无法离开当前奇遇"
+					msg = "无法离开当前营地"
 			else:
 				msg = "该行不由你操控"
 	if not ok and msg == "":
@@ -1846,7 +1896,7 @@ func _done_msg(row: int, event: Dictionary) -> String:
 
 func _can_act_row(peer_id: int, row: int) -> bool:
 	if net.mode == Net.Mode.SOLO_ALL:
-		return true
+		return row >= 0 and row < D.ROWS
 	if row < 0 or row >= net.seats.size():
 		return false
 	var s: Dictionary = net.seats[row]
@@ -1864,7 +1914,7 @@ func _on_solo_chosen(full_control: bool, picked_row: int) -> void:
 	net.in_lobby = false
 	_ev_row = -1
 	_encounter_sig = ""
-	run.new_run(-1)
+	run.new_run(-1, not full_control and not _settings.intro_done, modals.difficulty)
 	run.selected_row = _picked_row
 	_after_phase_change()
 	_reset_battle_state()
@@ -1872,9 +1922,14 @@ func _on_solo_chosen(full_control: bool, picked_row: int) -> void:
 	_sync_bgm()
 	_refresh_all()
 
+func _on_difficulty_chosen(mode: int) -> void:
+	_settings.difficulty = mode
+	_save_settings()
+
 func _on_lan_host(port: int, player_name: String, picked_row: int) -> void:
 	_play_sfx("click")
 	_picked_row = clampi(picked_row, 0, D.ROWS - 1)
+	net.difficulty = modals.difficulty
 	if net.host_lan(port, player_name, _picked_row) == OK:
 		_status("房间已创建 · 端口 %d" % port, false)
 	_refresh_all()
@@ -1897,7 +1952,7 @@ func _on_lan_start() -> void:
 	var fresh: bool = not _has_active_run
 	_has_active_run = true
 	if fresh:
-		run.new_run(-1)
+		run.new_run(-1, false, net.difficulty)
 		run.selected_row = clampi(net.my_row(), 0, D.ROWS - 1)
 	var phase: String = str(run.phase)
 	if phase == "personal_event":
@@ -1919,15 +1974,42 @@ func _on_lan_start() -> void:
 		_refresh_all()
 
 func _on_lobby_updated() -> void:
+	if net.is_client():
+		run.difficulty = net.difficulty
+	if net.mode != Net.Mode.SOLO_ALL and (net.in_lobby or net.mode == Net.Mode.SOLO_AI) and net.my_row() >= 0:
+		run.selected_row = net.my_row()
+	_refresh_all()
+
+## 房主处理掉线玩家：座位转 AI 后立刻托管其未完成营地，并广播快照。
+func _on_seats_abandoned(rows: Array[int]) -> void:
+	if run.phase != "personal_event": return
+	var node: int = run.node_idx
+	for row in rows:
+		if run.phase != "personal_event" or run.node_idx != node: break
+		var ev: Dictionary = run.personal_events[row]
+		# 玩家已购买或刷新时只补完未领的奖励，本轮不再代购。
+		AI.finish_camp(run, row, ev.rerolls_left == 2 and not ev.shop_offers.has({}))
+	_after_phase_change()
+	net.broadcast_snapshot(run.export_snapshot())
+	_refresh_all()
+
+func _on_connection_failed(reason: String) -> void:
+	_status(reason, true)
 	_refresh_all()
 
 func _on_state_synced(snap: Dictionary) -> void:
 	if net.mode == Net.Mode.CLIENT:
+		var changed: bool = run.phase != snap.phase or run.node_idx != snap.node_idx or run.combat_seed != snap.combat_seed
+		var hero: String = run.roster[run.selected_row].hero_id
 		run.import_snapshot(snap)
-		if str(run.phase) != "combat":
+		for i in D.ROWS:
+			if run.roster[i].hero_id == hero and net.can_control_row(i):
+				run.selected_row = i
+		if not net.can_control_row(run.selected_row):
+			run.selected_row = maxi(0, net.my_row())
+		if changed and run.phase != "combat":
 			_fight_launched = false
 			_reset_battle_state()
-		_encounter_sig = ""
 		_refresh_all()
 
 func _on_combat_started(seed_val: int, snap: Dictionary) -> void:

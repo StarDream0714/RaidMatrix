@@ -70,10 +70,12 @@ const AXIS := Color("#DCE8F5")
 const ROLES := {"TANK": "坦克", "MELEE": "近战", "CASTER": "法系", "HEALER": "治疗"}
 const Sim := preload("res://raid_matrix/rm_sim.gd")
 const ARROWS := {"UP": "↑", "DOWN": "↓", "LEFT": "←", "RIGHT": "→"}
-const LINK_NEW := Color("#00C896")    # 拖拽联动预览：新增（青绿实线 + 箭头）
+const LINK_NEW := Color("#00C896")    # 拖拽联动预览：有效供给（青绿实线 + 箭头）
+const LINK_COND := Color("#EAB308")   # 条件供给（黄）
 const LINK_GONE := Color("#FF5A36")   # 断开（红橙虚线 + −）
-const LINK_SAME := Color("#7CC4EE")   # 仍在的连接（淡蓝）
-const BOSS_TARGETS := {"HATE_TARGET": "仇恨", "ALL_ALLIES": "全队", "FRONT_TWO": "前排", "FRONT": "前排", "BACK": "后排", "ROW_0": "1号位", "ROW_1": "2号位", "ROW_2": "3号位", "ROW_3": "4号位", "COLUMN_0": "C1", "COLUMN_1": "C2", "COLUMN_2": "C3", "COLUMN_3": "C4", "COLUMN_4": "C5", "COLUMN_5": "C6", "COLUMN_6": "C7", "COLUMN_7": "C8"}
+const LINK_MISS := Color("#94A3B8")   # 缺供能（灰色虚线）
+const MARK_BLUE := Color("#2563EB")   # 对位敌技蓝色标记
+const BOSS_TARGETS := {"HATE_TARGET": "1号位", "ALL_ALLIES": "全队", "FRONT_TWO": "前排", "FRONT": "前排", "BACK": "后排", "ROW_0": "1号位", "ROW_1": "2号位", "ROW_2": "3号位", "ROW_3": "4号位"}
 const BADGE_COLORS := {"dmg": RED, "burn": BURN, "poison": POISON, "heal": GREEN, "regen": Color("#10B981"), "shield": ICE, "vuln": VIOLET, "freeze": ICE, "charge": CYAN, "haste": GOLD, "slow": VIOLET}
 
 # ── 公共图元 ──────────────────────────────────────────────────────────────────
@@ -120,11 +122,11 @@ static func pill(c: CanvasItem, pos: Vector2, text: String, col: Color, sz: int 
 	txt(c, Vector2(pos.x + 8.0, pos.y + h * 0.5 + sz * 0.36), text, sz, col, 700)
 	return w
 
-static func _tag(c: CanvasItem, pos: Vector2, text: String, col: Color, sz: int = 12) -> float:
+static func _tag(c: CanvasItem, pos: Vector2, text: String, col: Color, sz: int = 12, solid: bool = false) -> float:
 	var w: float = _tw(text, sz) + 12.0
 	var h: float = float(sz) + 7.0
-	rr(c, Rect2(pos, Vector2(w, h)), Color(col, 0.12), 5.0, Color(col, 0.65), 1.0)
-	txt(c, Vector2(pos.x + 6.0, pos.y + h * 0.5 + sz * 0.36), text, sz, col, 700)
+	rr(c, Rect2(pos, Vector2(w, h)), col if solid else Color(col, 0.12), 5.0, Color(col, 0.65), 1.0)
+	txt(c, Vector2(pos.x + 6.0, pos.y + h * 0.5 + sz * 0.36), text, sz, CARD if solid else col, 700)
 	return w
 
 static func _dash_box(c: CanvasItem, r: Rect2, col: Color, w: float = 2.0) -> void:
@@ -207,36 +209,17 @@ static func _sim_by_uid(run: RefCounted, uid: int) -> Dictionary:
 static func draw_top_hud(c: CanvasItem, run: RefCounted, _unused: int = -1) -> void:
 	c.draw_rect(Rect2(0.0, 0.0, 1920.0, TOP_HUD_H), CARD)
 	c.draw_rect(Rect2(0.0, TOP_HUD_H - 1.0, 1920.0, 1.0), EDGE)
-	var node: Dictionary = run.current_node() if run != null else {}
-	txt(c, Vector2(16.0, 33.0), "第 %d 幕 · %s" % [int(node.get("act", 1)), str(node.get("label", ""))], 17, TEXT, 700)
-	# 当前幕 9 格进度：仅展示本幕 step 1..9（3/6/9 为怪/精/王，其余为奇遇短胶囊）
-	var act: int = int(node.get("act", 1))
-	var step: int = int(node.get("step", 1))
-	var cell_w: float = (560.0 - 194.0) / 9.0
-	for s in range(1, 10):
-		var ck: String = str(D.CAMPAIGN[(act - 1) * 9 + s - 1].get("type", ""))
-		var key: String = ("怪" if s == 3 else ("精" if s == 6 else ("王" if s == 9 else ""))) if ck == "battle" else ""
-		var box: Rect2 = Rect2(194.0 + float(s - 1) * cell_w + 4.0, 19.0 if key != "" else 22.0, cell_w - 8.0, 14.0 if key != "" else 8.0)
-		if s < step:
-			rr(c, box, GREEN, 4.0)
-		elif s > step:
-			rr(c, box, LOCK_EDGE, 4.0)
-		else:
-			var gp: float = _pulse(0.006)
-			rr(c, box.grow(1.5 + gp * 1.5), Color(GOLD, 0.10 + 0.12 * gp), 6.0, Color(GOLD, 0.35 + 0.65 * gp), 2.0)
-			rr(c, box, GOLD, 4.0)
-		if key != "":
-			mid(c, box, key, 12, CARD if s <= step else MUTED, 800)
-	# 复活币（红心 ×3，位于 x=576，避开右侧按钮区）
+	var battle: int = run.node_idx % 9 / 3
+	var stage: String = "营地" if run.phase == "personal_event" else ("战利品" if run.phase == "boss_drop" else "第 %d 战" % (battle + 1))
+	txt(c, Vector2(12, 33), "第 %d 幕 · %s" % [run.current_act(), stage], 16, TEXT, 700)
+	txt(c, Vector2(151, 33), D.DIFFICULTY_NAMES[run.difficulty], 15, [GREEN, GOLD_INK, RED][run.difficulty], 700)
+	for i in 3:
+		var box := Rect2(192 + i * 122, 13, 112, 26)
+		rr(c, box, GREEN if i < battle else (GOLD if i == battle else LOCK_EDGE), 7)
+		mid(c, box, ["遭遇", "精英", "首领"][i], 14, CARD if i <= battle else MUTED, 700)
 	var coins: int = int(run.revive_coins) if run != null else 0
 	for i in D.REVIVE_COINS:
 		txt(c, Vector2(576.0 + float(i) * 22.0, 33.0), "♥", 17, RED if i < coins else LOCK_EDGE, 700)
-	# 极简提示胶囊：右侧 x=670..1180 保持清爽留白
-	if run != null:
-		var cols: Array = run.unlocked_cols()
-		if not cols.is_empty():
-			pill(c, Vector2(676.0, 14.0), "开放列 C%d–C%d" % [int(cols[0]) + 1, int(cols[-1]) + 1], CYAN, 13)
-
 # ── 工作区背景 ────────────────────────────────────────────────────────────────
 static func draw_workspace_bg(c: CanvasItem, _run = null) -> void:
 	# 旧的中间/下方右框（UPPER_RIGHT_RECT）已迁移到剧场右侧 TOP_RIGHT_STAGE，由 rm_main 的整备/战中面板接管。
@@ -245,15 +228,85 @@ static func draw_workspace_bg(c: CanvasItem, _run = null) -> void:
 # ── 首领 1×8 技能盘（与矩阵 C1–C8 严格纵向对齐）────────────────────────────────
 static func _target_label(t: String) -> String:
 	if t == "SELF": return "自身"
-	if t == "ROW_0_AND_1": return "前排"
+	if t == "ROW_0_AND_1": return "1·2号"
 	if BOSS_TARGETS.has(t): return str(BOSS_TARGETS[t])
 	if t.begins_with("COLUMN_"):
 		var parts: PackedStringArray = t.substr(7).split("_AND_")
 		var out: Array[String] = []
 		for p in parts: out.append("C%d" % (int(p) + 1))
-		return "+".join(out)
-	if t.begins_with("COL_"): return "C%d" % (int(t.substr(4)) + 1)
+		return "指定列 " + "·".join(out)
+	if t.begins_with("COL_"): return "指定列 C%d" % (int(t.substr(4)) + 1)
 	return t
+
+## 当前生效的目标文案：仇恨目标按存活与嘲讽实时解析，霜焰反噬同时标出 4 号位与 C4 冻结。
+static func skill_target_text(sk: Dictionary, sim = null) -> String:
+	var t: String = str(sk.get("target", "HATE_TARGET"))
+	if str(sk.get("id", "")) == "twin_backfreeze": return "4号位·C4冻结"
+	if sk.get("id") == "sentinel_jam_pulse" and sim != null: return "高频 C%d" % (sim.busiest_col()+1)
+	if t.begins_with("COLUMN_") and sim != null and sim.boss.danger_cols:
+		return "·".join(sim.boss.danger_cols.map(func(c): return "C%d" % (c+1)))
+	if sim != null and (t in ["HATE_TARGET", "FRONT", ""] or t.begins_with("ROW_")):
+		var targets: Array = sim.boss_attack_targets(sk)
+		if targets.is_empty(): return "落空"
+		var redirected: bool = t in ["HATE_TARGET", "FRONT", ""] or t.begins_with("ROW_0")
+		var tag := "·嘲讽" if redirected and targets[0].taunt_t > 0.0 else ""
+		return "·".join(targets.map(func(h): return str(h.row+1))) + "号位" + tag
+	return _target_label(t)
+
+## 预览与实际攻击共用目标去重规则。
+static func skill_threat(sk: Dictionary, sim = null) -> Dictionary:
+	var out: Dictionary = {"rows": [], "cols": []}
+	if str(sk.get("id", "")) == "twin_backfreeze":
+		out.rows = [3]; out.cols = [3]
+		return out
+	var t: String = str(sk.get("target", "HATE_TARGET"))
+	if sim != null and not t.begins_with("COL"):
+		out.rows = sim.boss_attack_targets(sk).map(func(h): return h.row)
+	elif sim != null and not sim.boss.danger_cols.is_empty():
+		out.cols = sim.boss.danger_cols.duplicate()
+	elif t == "ALL_ALLIES":
+		for r in D.ROWS: out.rows.append(r)
+	elif t == "HATE_TARGET" or t == "":
+		if sim != null:
+			var h: Dictionary = sim.get_hate_target()
+			if not h.is_empty(): out.rows.append(int(h.get("row", 0)))
+		if out.rows.is_empty(): out.rows.append(0)
+	elif t == "FRONT" or t == "FRONT_TWO" or t == "ROW_0_AND_1":
+		out.rows = [0, 1]
+	elif t == "BACK":
+		out.rows = [2, 3]
+	elif t.begins_with("ROW_"):
+		for p in t.substr(4).split("_AND_"):
+			if int(p) >= 0 and int(p) < D.ROWS and not out.rows.has(int(p)): out.rows.append(int(p))
+	elif t.begins_with("COLUMN_"):
+		for p in t.substr(7).split("_AND_"):
+			if int(p) >= 0 and int(p) < D.MAX_SLOTS and not out.cols.has(int(p)): out.cols.append(int(p))
+	elif t.begins_with("COL_"):
+		out.cols.append(int(t.substr(4)))
+	return out
+
+## 敌方接下来两次行动将威胁的行列（整备时按最短冷却计，战斗中按剩余冷却计）。
+static func threat(sim = null) -> Dictionary:
+	var out: Dictionary = {"rows": [], "cols": []}
+	if sim == null: return out
+	var cand: Array = []
+	for s in sim.boss.get("skills", []):
+		var t: String = str(s.get("target", "HATE_TARGET"))
+		if t == "SELF" or str(s.get("trigger_mode", "")) == "RESPONSE": continue
+		if float(s.get("freeze_t", 0.0)) > 0.0 and not bool(s.get("casting", false)): continue
+		var rem: float = 0.0
+		if not bool(s.get("casting", false)):
+			rem = maxf(0.0, float(s.get("cooldown", 1.0)) - float(s.get("current_cd", 0.0)))
+			if bool(s.get("is_ultimate", false)): rem += float(s.get("cast_time", 0.0))
+		cand.append({"s": s, "rem": rem})
+	cand.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return float(x.rem) < float(y.rem))
+	for i in mini(2, cand.size()):
+		var th: Dictionary = skill_threat(cand[i].s, sim)
+		for r in th.rows:
+			if not out.rows.has(int(r)): out.rows.append(int(r))
+		for c in th.cols:
+			if not out.cols.has(int(c)): out.cols.append(int(c))
+	return out
 
 ## 效果文本：基础数值来自 E.BOSS_SKILL_BASE，live_dmg / live_stacks 为本次战斗累计成长。
 static func _skill_fx(s: Dictionary) -> String:
@@ -307,7 +360,7 @@ static func _boss_skill_icon(c: CanvasItem, center: Vector2, sk: Dictionary, ult
 		c.draw_line(p + Vector2(-9, 9), p + Vector2(9, 9), ic.darkened(0.2), 3.0, true)
 
 ## 首领技能卡：与玩家道具卡同语言（粗框 + 顶部实底胶囊 + 中央矢量图标 + 粗体名 + 目标胶囊 + 从下往上冷却遮罩），适配 144×122 行高。
-static func _draw_boss_skill(c: CanvasItem, i: int, sk: Dictionary, hovered: bool, boss: Dictionary, in_combat: bool, sub_dt: float) -> void:
+static func _draw_boss_skill(c: CanvasItem, i: int, sk: Dictionary, hovered: bool, boss: Dictionary, in_combat: bool, sub_dt: float, sim = null) -> void:
 	var col: int = clampi(int(sk.get("col", i)), 0, D.MAX_SLOTS - 1)
 	var row: int = clampi(int(sk.get("row", 0)), 0, 1)
 	var size: int = clampi(int(sk.get("size", 1)), 1, D.MAX_SLOTS - col)
@@ -402,7 +455,7 @@ static func _draw_boss_skill(c: CanvasItem, i: int, sk: Dictionary, hovered: boo
 			var cx: float = x + w * 0.5 + (float(k) - float(mx2 - 1) * 0.5) * step
 			_diamond(c, Vector2(cx, cy), 9.0, RED if k < left else Color("#E8EEF6"), RED if k < left else LOCK_EDGE, 1.8)
 	else:
-		var tl: String = "冻结" if frozen else ("解冻免疫" if thaw else _target_label(str(sk.get("target", "HATE_TARGET"))))
+		var tl: String = "冻结" if frozen else ("解冻免疫" if thaw else skill_target_text(sk, sim))
 		var pw: float = _pw(tl, 11)
 		pill(c, Vector2(x + (w - pw) * 0.5, y + 101.0), tl, ICE if (frozen or thaw) else (GOLD if (ult or res_ready) else CYAN), 11)
 
@@ -511,9 +564,7 @@ static func _draw_boss_info(c: CanvasItem, run: RefCounted, sim: RefCounted, bos
 	_txt_out(c, Vector2(sbr.position.x + 10.0, sbr.position.y + 16.0), "护盾 %d" % int(roundf(sh)), 13, CARD)
 	# 异常状态胶囊（灼烧 / 剧毒 / 暴露 / 再生）
 	var st_list: Array[Dictionary] = boss_status_pills(boss)
-	if st_list.is_empty():
-		_tag(c, Vector2(lx, r.position.y + 144.0), "无异常状态", MUTED, 12)
-	else:
+	if not st_list.is_empty():
 		for p in st_list:
 			pill(c, (p.rect as Rect2).position, str(p.label), p.color, int(p.sz))
 	# 30s 软狂暴进度条 + 计时
@@ -530,13 +581,17 @@ static func _draw_boss_info(c: CanvasItem, run: RefCounted, sim: RefCounted, bos
 	var danger: Array = boss.get("danger_cols", [])
 	var dl: Array[String] = []
 	for d in danger: dl.append("C%d" % (int(d) + 1))
-	txt(c, Vector2(rx, r.position.y + 46.0), "危险冻结列：" + (" / ".join(dl) if not dl.is_empty() else "无"), 12, VIOLET if not dl.is_empty() else MUTED, 700, HORIZONTAL_ALIGNMENT_LEFT, rw)
+	var p2d: Array = (boss.get("phase2_def", {}) as Dictionary).get("danger_cols", [])
+	var dtxt: String = "危险冻结列：" + (" / ".join(dl) if not dl.is_empty() else "无")
+	if not p2d.is_empty() and int(boss.get("phase_idx", 1)) < 2:
+		var p2l: Array[String] = []
+		for d in p2d: p2l.append("C%d" % (int(d) + 1))
+		dtxt = "危险列 " + ("/".join(dl) if not dl.is_empty() else "无") + " · 二阶段 " + "/".join(p2l)
+	if dl or p2d: txt(c, Vector2(rx, r.position.y + 46.0), dtxt, 12, VIOLET if (not dl.is_empty() or not p2d.is_empty()) else MUTED, 700, HORIZONTAL_ALIGNMENT_LEFT, rw)
 	c.draw_line(Vector2(rx, r.position.y + 56.0), Vector2(rx + rw, r.position.y + 56.0), EDGE, 1.0)
-	txt(c, Vector2(rx, r.position.y + 76.0), "首领天赋", 12, MUTED, 700)
 	var talents: Array = boss.get("talents", [])
-	if talents.is_empty():
-		_tag(c, Vector2(rx, r.position.y + 90.0), "无首领天赋", MUTED, 12)
-	else:
+	if not talents.is_empty():
+		txt(c, Vector2(rx, r.position.y + 76.0), "首领天赋", 12, MUTED, 700)
 		for i in mini(talents.size(), 3):
 			var tr: Rect2 = boss_talent_rect(i)
 			var td: Dictionary = D.BOSS_TALENTS.get(str(talents[i]), {})
@@ -544,7 +599,6 @@ static func _draw_boss_info(c: CanvasItem, run: RefCounted, sim: RefCounted, bos
 			var tc: Color = RED if i == 0 else (GOLD if i == 1 else VIOLET)
 			rr(c, tr, Color(tc, 0.16 if hot else 0.08), 15.0, CYAN if hot else Color(tc, 0.55), 2.0 if hot else 1.0)
 			mid(c, tr, str(td.get("name", str(talents[i]))), 13, TEXT if hot else tc, 700)
-	txt(c, Vector2(rx, r.position.y + 232.0), "悬停或右键查看天赋详情", 11, Color("#7C8FA8"), 500)
 
 static func draw_boss_board(c: CanvasItem, run: RefCounted, hovered_skill: int, sub_dt: float = 0.0, hovered_talent: int = -1) -> void:
 	var sim: RefCounted = run.sim if run != null else null
@@ -565,14 +619,41 @@ static func draw_boss_board(c: CanvasItem, run: RefCounted, hovered_skill: int, 
 			txt(c, Vector2(sb.position.x + 7.0, sb.position.y + 40.0), "B%d" % (col + 1), 13, Color("#E3A7B4"), 700)
 	else:
 		rr(c, row1, Color("#FBF0F3"), 9.0, Color("#F3D5DC"), 1.0)
-		mid(c, row1, "小怪无二行机制", 14, Color("#D2A0AC"), 600)
 	# 首领 1/2/3 格技能卡（按行 0 / 行 1 分层绘制）
 	var skills: Array = boss.get("skills", [])
 	for r_idx in 2:
 		for i in skills.size():
 			if not (skills[i] is Dictionary): continue
 			if int(skills[i].get("row", 0)) != r_idx: continue
-			_draw_boss_skill(c, i, skills[i], i == hovered_skill, boss, in_combat, sub_dt)
+			_draw_boss_skill(c, i, skills[i], i == hovered_skill, boss, in_combat, sub_dt, sim)
+
+## 首战整备引导：给初始法师的冰霜箭与同列首领目标画脉冲环 + 竖直引导带 + 箭头（纯视觉、无文案）。
+static func draw_first_battle_guide(c: CanvasItem, run: RefCounted) -> void:
+	if run == null or run.sim == null or str(run.phase) != "prep" or int(run.node_idx) != 2 or float(run.battle_total) > 0.0:
+		return
+	var card: Dictionary = {}
+	for it in run.loadout:
+		if int(it.get("row", -1)) == 2 and str(it.get("item_id", "")) == "item_frost_bolt":
+			card = it
+			break
+	if card.is_empty(): return
+	var targets: Array = Sim.lane_targets(run.sim.boss.get("skills", []), card)
+	if targets.is_empty(): return
+	var src: Rect2 = cell_rect(int(card.row), int(card.col), int(card.size))
+	var pk: float = _pulse(0.007)
+	var top: float = src.position.y
+	for sk in targets:
+		if not (sk is Dictionary): continue
+		var tr: Rect2 = boss_cell_rect(int(sk.get("row", 0)), int(sk.get("col", 0)), int(sk.get("size", 1)))
+		top = minf(top, tr.end.y)
+		rr(c, tr.grow(3.0 + 2.0 * pk), Color(ICE, 0.05 + 0.07 * pk), 12.0, Color(ICE, 0.55 + 0.4 * pk), 3.0)
+	var band: Rect2 = Rect2(src.position.x, top, src.size.x, maxf(0.0, src.position.y - top))
+	if band.size.y > 4.0:
+		rr(c, band, Color(ICE, 0.05), 9.0)
+		_dash_box(c, band.grow(-1.0), Color(ICE, 0.5), 2.0)
+		var tip: Vector2 = Vector2(band.get_center().x, band.position.y + 2.0)
+		c.draw_colored_polygon(PackedVector2Array([tip, tip + Vector2(-8.0, 13.0), tip + Vector2(8.0, 13.0)]), Color(ICE, 0.85))
+	rr(c, src.grow(3.0 + 2.0 * pk), Color(ICE, 0.04 + 0.06 * pk), 12.0, Color(ICE, 0.55 + 0.4 * pk), 3.0)
 
 # ── 左侧 4 行英雄行头 ─────────────────────────────────────────────────────────
 static func _hero_of(run: RefCounted, sim: RefCounted, r: int) -> Dictionary:
@@ -584,13 +665,17 @@ static func _hero_of(run: RefCounted, sim: RefCounted, r: int) -> Dictionary:
 	return {}
 
 ## net 可传 rm_net.gd 实例（读 seats[row] 的 name / is_ai）或 Array[Dictionary] 座位表；null 则不绘制身份胶囊。
-## 600×144 两栏：左 304px 行号/名字/职责/金币/换位/血盾/Lv经验/状态；右 272px 4 阶个人天赋（每行 4 枚，最多 3 行）。
+## 600×144 两栏：左 304px 行号/名字/职责/金币/换位/血盾/状态；右 272px 4 阶个人天赋（每行 4 枚，最多 3 行）。
+## 阶段减法：经验永不展示；战斗隐藏金币/换位/等级/天赋文字并强化血盾与异常；奇遇只突出当前角色金币。
 static func draw_hero_headers(c: CanvasItem, run: RefCounted, swap_src: int, net = null, hover_skill: Vector2i = Vector2i(-1, -1)) -> void:
 	if run == null: return
 	var sim: RefCounted = run.sim
 	var seats = net.seats if net != null and not (net is Array) else net
 	var hate_row: int = int(sim.get_hate_target().get("row", -1)) if sim != null else -1
-	var edit: bool = str(run.phase) in EDIT_PHASES
+	var phase: String = str(run.phase)
+	var edit: bool = phase in EDIT_PHASES
+	var combat: bool = phase == "combat"
+	var event: bool = phase == "personal_event"
 	for r in D.ROWS:
 		var rc: Rect2 = hero_rect(r)
 		var x: float = rc.position.x
@@ -614,68 +699,84 @@ static func draw_hero_headers(c: CanvasItem, run: RefCounted, swap_src: int, net
 			var is_ai: bool = bool(seat.get("is_ai", false))
 			var pname: String = str(seat.get("name", "")).strip_edges()
 			var label: String = "AI托管" if is_ai else (pname if pname != "" else "玩家")
+			if net is Node and net.is_multiplayer() and net.can_control_row(r):
+				label = "我"
 			var pw: float = _pw(label, 12)
 			pill(c, Vector2(lx + lw - pw, y + 6.0), label, VIOLET if is_ai else CYAN, 12)
 			name_w -= pw + 6.0
 		txt(c, Vector2(lx + 52.0, y + 23.0), str(hero.get("name", "")), 18, TEXT, 800, HORIZONTAL_ALIGNMENT_LEFT, maxf(60.0, name_w))
-		# 第 2 行：职责 / 仇恨 / 嘲讽 + 金币 + [换位]
-		_tag(c, Vector2(lx, y + 34.0), str(ROLES.get(str(hero.get("role", "")), "职责")), theme, 12)
+		# 第 2 行：职责 / 仇恨 / 嘲讽 + 金币 + [换位]（战斗隐藏金币/换位）
 		var statuses: Array[Dictionary] = hero_status_pills(r, hero, r == hate_row)
+		_tag(c, Vector2(lx, y + 34.0), str(ROLES.get(str(hero.get("role", "")), "职责")), theme, 12)
 		for p in statuses:
 			if int(p.line) == 2:
-				_tag(c, (p.rect as Rect2).position, str(p.label), p.color, 12)
+				_tag(c, (p.rect as Rect2).position, str(p.label), p.color, 12, combat)
 		var ro: Dictionary = run.roster[r] if r < run.roster.size() else {}
 		var btn: Rect2 = swap_btn_rect(r)
-		txt(c, Vector2(btn.position.x - 86.0, y + 48.0), "金币 %d" % int(ro.get("gold", 0)), 13, GOLD, 800, HORIZONTAL_ALIGNMENT_RIGHT, 80.0)
-		var hot_swap: bool = swap_src == r
-		if edit:
-			rr(c, btn, GOLD if hot_swap else GOLD_SOFT, 7.0, GOLD if hot_swap else EDGE, 2.0 if hot_swap else 1.0)
-			mid(c, btn, "选目标行" if hot_swap else "换位", 14, CARD if hot_swap else GOLD_INK, 800 if hot_swap else 700)
-		else:
-			rr(c, btn, LOCK_BG, 7.0, LOCK_EDGE, 1.0)
-			mid(c, btn, "换位", 14, MUTED, 600)
-		# 第 3 行：大号血条（HP/MaxHP + 护盾数字）
-		var br: Rect2 = Rect2(lx, y + 58.0, lw, 26.0)
+		if not combat and not (event and r != int(run.selected_row)):
+			var gold_txt: String = "金币 %d" % int(ro.get("gold", 0))
+			if event:
+				var gw: float = _pw(gold_txt, 13)
+				var gr: Rect2 = Rect2(btn.position.x - gw - 6.0, y + 33.0, gw, 23.0)
+				rr(c, gr, GOLD_SOFT, 11.5, Color(GOLD, 0.8), 1.5)
+				mid(c, gr, gold_txt, 13, GOLD_INK, 800)
+			else:
+				txt(c, Vector2(btn.position.x - 86.0, y + 49.0), gold_txt, 13, GOLD, 800, HORIZONTAL_ALIGNMENT_RIGHT, 80.0)
+		if not combat:
+			var hot_swap: bool = swap_src == r
+			if edit:
+				rr(c, btn, GOLD if hot_swap else GOLD_SOFT, 7.0, GOLD if hot_swap else EDGE, 2.0 if hot_swap else 1.0)
+				mid(c, btn, "选目标行" if hot_swap else "换位", 14, CARD if hot_swap else GOLD_INK, 800 if hot_swap else 700)
+			else:
+				rr(c, btn, LOCK_BG, 7.0, LOCK_EDGE, 1.0)
+				mid(c, btn, "换位", 14, MUTED, 600)
+		# 第 3 行：大号血条（HP/MaxHP + 内嵌护盾段）
+		var br: Rect2 = Rect2(lx, y + 56.0, lw, 30.0)
 		var mx: float = maxf(1.0, float(hero.get("max_hp", 1.0)))
 		var hp: float = float(hero.get("hp", 0.0))
 		var hk: float = clampf(hp / mx, 0.0, 1.0)
+		var sh: float = maxf(0.0, float(hero.get("shield", 0.0)))
 		bar(c, br, hk, GREEN if hk >= 0.35 else RED, BAR_TRACK)
-		var sh: float = float(hero.get("shield", 0.0))
 		if sh > 0.0:
 			rr(c, Rect2(br.position.x + br.size.x * hk, br.position.y, br.size.x * minf(sh / mx, 1.0 - hk), br.size.y), ICE, 5.0)
-		_txt_out(c, Vector2(br.position.x + 9.0, br.position.y + 19.0), "%d/%d" % [int(ceilf(hp)), int(mx)], 15, CARD)
-		if sh > 0.0:
-			_txt_out(c, Vector2(br.end.x - 100.0, br.position.y + 19.0), "护盾 %d" % int(sh), 15, CARD, 800, HORIZONTAL_ALIGNMENT_RIGHT, 92.0)
-		# 第 4 行：Lv + 经验条
+		_txt_out(c, Vector2(br.position.x + 9.0, br.position.y + 21.0), "%d/%d" % [int(ceilf(hp)), int(mx)], 16, CARD, 800)
+		# 第 4 行：等级（战斗中隐藏）+ 独立护盾条（战斗中常显，其余有盾才显）；经验不再展示
 		var lv: int = int(ro.get("level", 1))
-		var xp_need: int = int(run.xp_to_next(lv))
-		var maxed: bool = lv > D.XP_NEEDED.size()
-		var lr: Rect2 = Rect2(lx, y + 88.0, 44.0, 18.0)
-		rr(c, lr, VIOLET, 5.0)
-		mid(c, lr, "Lv.%d" % lv, 12, CARD, 800)
-		var xr: Rect2 = Rect2(lr.end.x + 6.0, y + 88.0, lw - 50.0, 18.0)
-		var xk: float = 1.0 if maxed else clampf(float(ro.get("xp", 0)) / float(maxi(1, xp_need)), 0.0, 1.0)
-		bar(c, xr, xk, Color("#A78BFA") if not maxed else VIOLET, BAR_TRACK)
-		_txt_out(c, Vector2(xr.position.x + 8.0, xr.position.y + 13.5), "满级" if maxed else "经验 %d/%d" % [int(ro.get("xp", 0)), xp_need], 12, CARD)
-		# 第 5 行：战斗状态胶囊（易伤 / 剧毒 / 灼烧 / 再生）
+		var sx: float = lx
+		if not combat:
+			var lr: Rect2 = Rect2(lx, y + 90.0, 44.0, 18.0)
+			rr(c, lr, VIOLET, 5.0)
+			mid(c, lr, "Lv.%d" % lv, 12, CARD, 800)
+			sx = lr.end.x + 6.0
+		if combat or sh > 0.0:
+			var shr: Rect2 = Rect2(sx, y + 90.0, lx + lw - sx, 18.0)
+			bar(c, shr, minf(sh / mx, 1.0), ICE, BAR_TRACK)
+			_txt_out(c, Vector2(shr.position.x + 8.0, shr.position.y + 13.5), "护盾 %d" % int(roundf(sh)), 12, CARD if sh > 0.0 else Color("#E2E8F0"), 800)
+		# 第 5 行：战斗状态胶囊（易伤 / 剧毒 / 灼烧 / 再生；战斗中实底高对比）
 		for p in statuses:
 			if int(p.line) == 5:
-				_tag(c, (p.rect as Rect2).position, str(p.label), p.color, 12)
-		# 右子栏：4 阶个人天赋（铜/银/金/钻描边 + 完整天赋名 + 品阶字，每行 4 枚、3 行可容 10 枚）
-		txt(c, Vector2(rx, y + 20.0), "个人天赋 · 四阶", 12, MUTED, 700)
+				_tag(c, (p.rect as Rect2).position, str(p.label), p.color, 12, combat)
+		# 右子栏：4 阶个人天赋（非战斗完整展示；战斗只留品阶徽记，悬停/右键热区不变）
 		var skills: Array = ro.get("skills", [])
-		for i in mini(skills.size(), 10):
-			var sr: Rect2 = hero_skill_rect(r, i)
-			var hot: bool = hover_skill == Vector2i(r, i)
-			var sid: String = skill_id_of(skills[i])
-			var tier: int = skill_tier_of(skills[i])
-			var tcol: Color = D.TIER_COLORS[tier]
-			rr(c, sr, Color(tcol, 0.18 if hot else 0.08), 7.0, CYAN if hot else Color(tcol, 0.8), 2.0 if hot else 1.3)
-			var nm: String = str(D.SKILLS.get(sid, {}).get("name", sid))
-			txt(c, Vector2(sr.position.x + 4.0, sr.position.y + 16.5), nm, 12, TEXT, 700)
-			txt(c, Vector2(sr.position.x + 5.0 + minf(_tw(nm, 12), 48.0), sr.position.y + 16.5), D.TIER_NAMES[tier], 12, tcol.darkened(0.1), 800)
-		if skills.is_empty():
-			txt(c, Vector2(rx + 2.0, y + 48.0), "暂无天赋", 12, MUTED, 600)
+		if combat:
+			for i in mini(skills.size(), 10):
+				var sr: Rect2 = hero_skill_rect(r, i)
+				var tcol: Color = D.TIER_COLORS[skill_tier_of(skills[i])]
+				var hot: bool = hover_skill == Vector2i(r, i)
+				rr(c, sr, Color(tcol, 0.16 if hot else 0.06), 7.0, CYAN if hot else Color(tcol, 0.55), 2.0 if hot else 1.0)
+				_diamond(c, sr.get_center(), 7.0, tcol, Color(tcol.darkened(0.2), 0.9), 1.2)
+		else:
+			if skills: txt(c, Vector2(rx, y + 20.0), "天赋", 12, MUTED, 700)
+			for i in mini(skills.size(), 10):
+				var sr: Rect2 = hero_skill_rect(r, i)
+				var hot: bool = hover_skill == Vector2i(r, i)
+				var sid: String = skill_id_of(skills[i])
+				var tier: int = skill_tier_of(skills[i])
+				var tcol: Color = D.TIER_COLORS[tier]
+				rr(c, sr, Color(tcol, 0.18 if hot else 0.08), 7.0, CYAN if hot else Color(tcol, 0.8), 2.0 if hot else 1.3)
+				var nm: String = str(D.SKILLS.get(sid, {}).get("name", sid))
+				txt(c, Vector2(sr.position.x + 4.0, sr.position.y + 16.5), nm, 12, TEXT, 700)
+				txt(c, Vector2(sr.position.x + 5.0 + minf(_tw(nm, 12), 48.0), sr.position.y + 16.5), D.TIER_NAMES[tier], 12, tcol.darkened(0.1), 800)
 		if downed:
 			rr(c, rc, Color(1, 1, 1, 0.78), 12.0, CYAN if sel else RED, 2.5 if sel else 1.5)
 			mid(c, rc, "已阵亡", 22, RED, 800)
@@ -714,6 +815,7 @@ static func _item_icon(id: String) -> Texture2D:
 	if id == "": return null
 	if not _icon_cache.has(id):
 		var path: String = "res://assets/item_icons/%s.png" % id
+		if not ResourceLoader.exists(path): path = "res://assets/item_icons/%s.svg" % id
 		_icon_cache[id] = load(path) as Texture2D if ResourceLoader.exists(path) else null
 	return _icon_cache[id] as Texture2D
 
@@ -874,7 +976,7 @@ static func draw_item_card(c: CanvasItem, rect: Rect2, item: Dictionary, sim_ite
 		name_sz -= 1
 	mid(c, Rect2(x + 30.0 * s, y + 76.0 * s, w - 60.0 * s, 22.0 * s), name_txt, name_sz, Color(TEXT, fade), 800)
 	# 6) 四向箭头：LEFT/RIGHT 贴左右中部，DOWN 底部居中，UP 左下角；有 ▲升阶 时 UP 改到左上安全带下方
-	var dirs: Array = def.get("directions", [])
+	var dirs := _card_directions(item, en.get("id", ""))
 	var up_ribbon: bool = bool(opts.get("upgrade_ribbon", false))
 	var asz: float = 20.0 * s
 	var asz_i: int = int(round(12.0 * s))
@@ -888,10 +990,10 @@ static func draw_item_card(c: CanvasItem, rect: Rect2, item: Dictionary, sim_ite
 			_: continue
 		rr(c, dr, Color(cat, 0.16 * fade), 6.0 * s, Color(cat, 0.8 * fade), 1.5 * s)
 		mid(c, dr, str(ARROWS.get(str(d), "")), asz_i, Color(cat, fade), 800)
-	# 7) 右下角卖价/核心胶囊
+	# 7) 右下角卖价/核心胶囊（sell_price=false 时只在商店/奇遇等显式 shop_price 场景展示价格）
 	var price: int = -1
 	if opts.has("shop_price"): price = int(opts.get("shop_price", 0))
-	elif not is_core and int(def.get("cost", 0)) > 0:
+	elif bool(opts.get("sell_price", true)) and not is_core and int(def.get("cost", 0)) > 0:
 		price = maxi(1, int(round(float(def.get("cost", 0)) * [0.5, 0.75, 1.1, 1.6][tier])))
 	var pr_txt: String = "%d金" % price if price >= 0 else ("核心" if is_core else "")
 	if pr_txt != "":
@@ -970,6 +1072,7 @@ static func draw_backpack_drawer(c: CanvasItem, run: RefCounted, drag_state: Dic
 		var br: Rect2 = bag_cell_rect(i)
 		rr(c, br, SURFACE_ALT, 9.0, EDGE, 1.0)
 		txt(c, Vector2(br.position.x + 6.0, br.position.y + 16.0), "B%d" % (i + 1), 12, Color("#7A93B0"), 600)
+	var show_sell: bool = str(run.phase) in ["personal_event", "boss_drop"]
 	var d_uid: int = int(drag_state.get("uid", -1))
 	var d_id: String = str(drag_state.get("item_id", ""))
 	var d_sz: int = maxi(1, int(drag_state.get("size", 1)))
@@ -984,7 +1087,7 @@ static func draw_backpack_drawer(c: CanvasItem, run: RefCounted, drag_state: Dic
 		var c0: int = int(it.get("col", 0))
 		var sz: int = int(it.get("size", 1))
 		var cur_col: int = c0 if d_uid == uid and to_bag else int(moving.get(uid, c0))
-		var opts: Dictionary = {}
+		var opts: Dictionary = {"sell_price": show_sell}
 		var rc: Rect2 = bag_cell_rect(cur_col, sz)
 		if d_uid == uid and not to_bag: opts["dim"] = true
 		elif moving.has(uid):
@@ -1011,19 +1114,77 @@ static func draw_backpack_drawer(c: CanvasItem, run: RefCounted, drag_state: Dic
 	txt(c, Vector2(BAG_RECT.position.x + 14.0, BAG_RECT.end.y - 18.0), "拖至棋盘放置 · Shift+左键快捷存取 · 同种同阶相邻可合成升阶", 13, MUTED, 600)
 
 # ── 拖拽联动连线 / 落点 / 合成预览 / 浮卡 ────────────────────────────────────
-## 使用战斗的相邻判定。双向箭头合并为一条连接。
+# 卡面标出依赖的邻位。连线箭头单独表达事件或效果的流向。
+const ABOVE_TRIGGER := ["item_core_holy_prayer", "item_relic_godslayer_blades", "item_relic_world_tree",
+	"item_vamp_cleaver", "item_spirit_link", "item_resonance_drum", "item_rune_conduit", "item_seraph_feather",
+	"item_mana_siphon", "item_chain_flail", "item_weld_spark", "item_radiant_lance", "item_meteor_tome"]
+
+static func _card_directions(card: Dictionary, enchant: String = "") -> Array:
+	var def: Dictionary = D.ITEMS[card.item_id]
+	if def.trigger_mode != "PASSIVE" and (enchant == "turbo" or card.get("enchant") == "turbo"):
+		return ["UP", "DOWN", "LEFT", "RIGHT"]
+	if card.item_id in ["item_guard_stance", "item_taunt_roar"] and not E._cond(card).begins_with("ALLY_ABOVE"): return []
+	return def.directions
+
+## 会按列锁定首领技能槽的卡；空对位警告只在这些卡上出现。
+const LANE_IDS: Array[String] = ["item_frost_guard", "item_counter_cut", "item_ice_loop", "item_sun_ward", "item_frost_hammer", "item_frost_banner", "item_ice_shard", "item_frost_bolt"]
+
+static func _fed_from_above(board: Array, card: Dictionary) -> bool:
+	for up in Sim.adjacent_in(board, card, "UP"):
+		var fx: Dictionary = D.ITEMS[up.item_id].get("fx", {})
+		if "DOWN" in fx.get("charge_dirs", []) or "DOWN" in fx.get("crit_charge_dirs", []): return true
+		if up.item_id in ["item_core_frost_aegis", "item_bastion_totem", "item_venom_flask", "item_ammo_pack", "item_frost_crystal", "item_nightshade_vial", "item_relic_colossus_wall", "item_aegis_conduit", "item_counter_cut"]: return true
+		if up.item_id in ["item_resonance_drum", "item_rune_conduit"] and _has_source(board, up): return true
+	return false
+
+static func _has_source(board: Array, card: Dictionary) -> bool:
+	var dir := "LEFT" if card.item_id in ["item_time_prism", "item_arcane_orb"] else "UP"
+	for src in Sim.adjacent_in(board, card, dir):
+		var def: Dictionary = D.ITEMS[src.item_id]
+		if def.trigger_mode != "PASSIVE" and (card.item_id != "item_mana_siphon" or E._is_shield_or_heal(def)): return true
+	return false
+
+static func _edge(edges: Dictionary, a: Dictionary, b: Dictionary, cond: bool) -> void:
+	var key := Vector2i(mini(a.uid, b.uid), maxi(a.uid, b.uid))
+	if not edges.has(key):
+		edges[key] = {"a": a, "b": b, "both": false, "cond": cond}
+	elif edges[key].a.uid != a.uid:
+		edges[key].both = true
+		edges[key].cond = edges[key].cond or cond
+	else:
+		edges[key].cond = edges[key].cond and cond
+
 static func _link_edges(board: Array) -> Dictionary:
 	var edges := {}
-	for a: Dictionary in board:
-		for dir: String in D.ITEMS[a.item_id].directions:
+	for a in board:
+		var id: String = a.item_id
+		var def: Dictionary = D.ITEMS[id]
+		for dir in _card_directions(a):
 			for b in Sim.adjacent_in(board, a, dir):
-				var key := Vector2i(mini(a.uid, b.uid), maxi(a.uid, b.uid))
-				var both := edges.has(key)
-				if both and a.uid > b.uid:
-					edges[key].both = true
-				else:
-					edges[key] = {"a": a, "b": b, "both": both}
+				var other: Dictionary = D.ITEMS[b.item_id]
+				var active: bool = other.trigger_mode != "PASSIVE"
+				if a.get("enchant") == "turbo" and def.trigger_mode != "PASSIVE" and active:
+					_edge(edges, a, b, def.trigger_mode == "CONDITION")
+				if dir not in def.directions or id in ["item_taunt_roar", "item_guard_stance", "item_resolve_emblem", "item_frost_guard"]: continue
+				if dir == "UP" and (id == "item_core_cleave_axe" or def.has("ammo_max")): continue
+				if (dir == "UP" and id in ABOVE_TRIGGER) or (dir == "LEFT" and id in ["item_time_prism", "item_arcane_orb", "item_switchblade"]):
+					if active and (id != "item_mana_siphon" or E._is_shield_or_heal(other)): _edge(edges, b, a, true)
+					continue
+				if id in ["item_whetstone", "item_blood_oath"]:
+					if other.category == "WEAPON": _edge(edges, a, b, true)
+					continue
+				if id == "item_spike_bulwark":
+					_edge(edges, b, a, true)
+					continue
+				if not active: continue
+				if id in ["item_powder_horn", "item_diamond_warhorn"] and other.get("ammo_max", 0) == 0: continue
+				if id == "item_core_cleave_axe" and not _fed_from_above(board, a): continue
+				if id == "item_resonance_drum": _edge(edges, b, a, true)
+				if id in ["item_resonance_drum", "item_rune_conduit", "item_seraph_feather", "item_mana_siphon", "item_time_prism"] and not _has_source(board, a): continue
+				var cond: bool = def.trigger_mode != "CD" or id in ["item_armor_dagger", "item_relic_godslayer_blades", "item_core_cleave_axe", "item_remedy_incense", "item_ice_loop"] or def.get("fx", {}).has("crit_charge_dirs")
+				_edge(edges, a, b, cond)
 	return edges
+
 
 ## 直接使用推挤结果，移除合并、入包或被挤出的卡，不改动真实棋盘。
 static func _link_items_after(run: RefCounted, drag: Dictionary, preview: Dictionary) -> Array:
@@ -1035,7 +1196,9 @@ static func _link_items_after(run: RefCounted, drag: Dictionary, preview: Dictio
 		for it in preview.get("overflow", []): removed.append(it.uid)
 		for p in preview.get("placed", []): cols[p.uid] = p.col
 		if cols.has(uid):
-			board.append({"uid": uid, "item_id": drag.item_id, "size": drag.size, "row": preview.row, "col": cols[uid]})
+			var moved: Dictionary = drag.get("item", drag).duplicate()
+			moved.merge({"uid": uid, "item_id": drag.item_id, "size": drag.size, "row": preview.row, "col": cols[uid]}, true)
+			board.append(moved)
 	for it in run.loadout:
 		if it.uid in removed: continue
 		var card: Dictionary = it
@@ -1046,20 +1209,32 @@ static func _link_items_after(run: RefCounted, drag: Dictionary, preview: Dictio
 	return board
 
 static func _drag_link_plan(run: RefCounted, drag: Dictionary, preview: Dictionary) -> Dictionary:
-	var plan := {"new": [], "gone": [], "same": []}
+	# 只保留实际变化与缺位；位置变了但关系没变的连线不再高亮。
+	var plan := {"new": [], "gone": [], "missing": []}
 	if not preview.get("ok", false): return plan
 	var before := _link_edges(run.loadout)
-	var after := _link_edges(_link_items_after(run, drag, preview))
+	var board := _link_items_after(run, drag, preview)
+	var after := _link_edges(board)
 	for key in after:
 		var edge: Dictionary = after[key]
 		var old: Dictionary = before.get(key, {})
-		if old.is_empty() or old.both != edge.both or (not edge.both and old.a.uid != edge.a.uid):
+		if old.is_empty() or old.both != edge.both or old.cond != edge.cond or (not edge.both and int(old.a.uid) != int(edge.a.uid)):
 			plan.new.append(edge)
 			if not old.is_empty(): plan.gone.append(old)
-		elif edge.a.row != old.a.row or edge.a.col != old.a.col or edge.b.row != old.b.row or edge.b.col != old.b.col:
-			plan.same.append(edge)
 	for key in before:
 		if not after.has(key): plan.gone.append(before[key])
+	if not preview.get("to_bag", false) and int(preview.get("row", -1)) >= 0 and not bool(preview.get("merge", false)):
+		var duid: int = -999 if drag.has("source") else int(drag.get("uid", -1))
+		var dcard: Dictionary = {}
+		for it in board:
+			if int(it.get("uid", -2)) == duid:
+				dcard = it
+				break
+		if not dcard.is_empty():
+			if dcard.item_id == "item_core_cleave_axe" and not _fed_from_above(board, dcard):
+				plan.missing.append({"card": dcard, "text": "缺上方充能"})
+			elif dcard.item_id in ABOVE_TRIGGER and not _has_source(board, dcard):
+				plan.missing.append({"card": dcard, "text": "缺上方盾疗" if dcard.item_id == "item_mana_siphon" else "缺上方触发"})
 	return plan
 
 static func _draw_link_line(c: CanvasItem, e: Dictionary, col: Color) -> void:
@@ -1068,7 +1243,7 @@ static func _draw_link_line(c: CanvasItem, e: Dictionary, col: Color) -> void:
 	var center := (a + b) * 0.5
 	var u := a.direction_to(b)
 	var n := u.orthogonal()
-	if col == LINK_GONE:
+	if col == LINK_GONE or col == LINK_MISS:
 		c.draw_dashed_line(a, b, col, 4.0, 10.0)
 	else:
 		c.draw_line(a, b, Color(col, 0.22), 12.0, true)
@@ -1076,27 +1251,74 @@ static func _draw_link_line(c: CanvasItem, e: Dictionary, col: Color) -> void:
 		for d in [u, -u] if e.both else [u]:
 			var tip: Vector2 = center + d * 34.0
 			c.draw_polyline([tip - d * 12 + n * 9, tip, tip - d * 12 - n * 9], col, 5.0, true)
-	if col == LINK_SAME: return
 	c.draw_circle(center, 15.0, CARD)
 	c.draw_arc(center, 14.0, 0.0, TAU, 24, col, 3.0, true)
 	c.draw_line(center - Vector2(8, 0), center + Vector2(8, 0), col, 4.0)
-	if col == LINK_NEW: c.draw_line(center - Vector2(0, 8), center + Vector2(0, 8), col, 4.0)
+	if col == LINK_NEW or col == LINK_COND: c.draw_line(center - Vector2(0, 8), center + Vector2(0, 8), col, 4.0)
+
+static func _draw_missing(c: CanvasItem, m: Dictionary) -> void:
+	var card: Dictionary = m.card
+	var r: Rect2 = cell_rect(int(card.row), int(card.col), int(card.size))
+	var p: Vector2 = Vector2(r.position.x + r.size.x * 0.5, r.position.y)
+	c.draw_dashed_line(p, p - Vector2(0.0, 20.0), LINK_MISS, 3.0, 6.0)
+	var w: float = _pw(str(m.text), 12)
+	var pr: Rect2 = Rect2(p.x - w * 0.5, p.y + 6.0, w, 20.0)
+	rr(c, pr, Color("#F1F5F9"), 10.0, LINK_MISS, 1.5)
+	mid(c, pr, str(m.text), 12, Color("#475569"), 700)
 
 static func _draw_drag_links(c: CanvasItem, plan: Dictionary) -> void:
-	for e in plan.same: _draw_link_line(c, e, LINK_SAME)
 	for e in plan.gone: _draw_link_line(c, e, LINK_GONE)
-	for e in plan.new: _draw_link_line(c, e, LINK_NEW)
-	if plan.new.is_empty() and plan.gone.is_empty() and plan.same.is_empty(): return
-	rr(c, Rect2(620, 60, 580, 114), TEXT, 14.0)
-	txt(c, Vector2(644, 90), "相邻联动预览     新增 %d     断开 %d     移位保留 %d" % [plan.new.size(), plan.gone.size(), plan.same.size()], 20, CARD, 700)
-	for group in ["new", "gone"]:
-		var edges: Array = plan[group]
-		if edges.is_empty(): continue
-		var e: Dictionary = edges[0]
-		var add: bool = group == "new"
-		var names: String = D.ITEMS[e.a.item_id].name + (" ↔ " if e.both else " → ") + D.ITEMS[e.b.item_id].name
-		if edges.size() > 1: names += "  等 %d 组" % edges.size()
-		txt(c, Vector2(644, 125 if add else 157), ("＋ " if add else "－ ") + names, 20, Color("#66FFD2") if add else Color("#FFA68F"), 700)
+	for e in plan.new: _draw_link_line(c, e, LINK_COND if bool(e.get("cond", false)) else LINK_NEW)
+	for m in plan.missing: _draw_missing(c, m)
+
+# ── 拖拽落点：敌我列 / 对位敌技 / 即将威胁行列 ─────────────────────────────────
+static func _lane_mode(id: String, cond: String) -> bool:
+	if id == "item_frost_hammer": return cond in ["BOSS_NORMAL_CD_GTE_80", "LANE_CASTING_ULTIMATE"]
+	return id in LANE_IDS
+
+static func _threat_marks(c: CanvasItem, sim: RefCounted) -> void:
+	var th: Dictionary = threat(sim)
+	for r in th.rows:
+		var rr0: Rect2 = Rect2(GRID_X - 4.0, cell_rect(int(r), 0).position.y, cell_rect(0, D.MAX_SLOTS - 1).end.x - GRID_X + 8.0, CELL_H)
+		rr(c, rr0, Color(RED, 0.05), 12.0, Color(RED, 0.5), 2.0)
+		rr(c, Rect2(GRID_X - 9.0, rr0.position.y + 12.0, 4.0, CELL_H - 24.0), RED, 2.0)
+	for col in th.cols:
+		var cr: Rect2 = cell_rect(0, int(col))
+		var full: Rect2 = Rect2(cr.position.x, COL_HDR_Y, cr.size.x, cell_rect(D.ROWS - 1, int(col)).end.y - COL_HDR_Y)
+		rr(c, full, Color(RED, 0.05), 10.0, Color(RED, 0.55), 2.0)
+		rr(c, Rect2(cr.position.x, COL_HDR_Y, cr.size.x, COL_HDR_H), Color(RED, 0.18), 7.0, RED, 1.5)
+
+## 画敌我列高亮、威胁行/列与对位敌技蓝框；空对位直接把短标签钉在列头上。
+static func _draw_lane_assist(c: CanvasItem, sim: RefCounted, drag: Dictionary, preview: Dictionary) -> void:
+	if sim == null: return
+	var col: int = int(preview.get("col", -1))
+	var row: int = int(preview.get("row", -1))
+	var sz: int = maxi(1, int(drag.get("size", 1)))
+	if col < 0 or row < 0: return
+	var n: int = mini(sz, D.MAX_SLOTS - col)
+	var lx: float = cell_rect(0, col).position.x
+	var lw: float = cell_rect(0, col + n - 1).end.x - lx
+	var boss_rows: int = maxi(1, int(sim.boss.get("rows", 1)))
+	var boss_bottom: float = BOSS_Y + (BOSS_ROW_H + BOSS_ROW_GAP) * float(boss_rows) - BOSS_ROW_GAP
+	for band in [Rect2(lx, BOSS_Y, lw, boss_bottom - BOSS_Y), Rect2(lx, GRID_Y, lw, cell_rect(D.ROWS - 1, col).end.y - GRID_Y)]:
+		rr(c, band, Color(CYAN, 0.05), 10.0, Color(CYAN, 0.5), 2.0)
+	_threat_marks(c, sim)
+	var id: String = str(drag.get("item_id", ""))
+	var cond: String = str((drag.get("item", {}) as Dictionary).get("condition", drag.get("condition", "")))
+	if cond == "": cond = str((D.ITEMS.get(id, {}) as Dictionary).get("default_condition", ""))
+	if not _lane_mode(id, cond) or id == "item_sun_ward": return
+	var targets: Array = Sim.lane_targets(sim.boss.get("skills", []), {"item_id": id, "col": col, "size": sz, "condition": cond})
+	for sk in targets:
+		if not (sk is Dictionary): continue
+		var tr: Rect2 = boss_cell_rect(int(sk.get("row", 0)), int(sk.get("col", 0)), int(sk.get("size", 1))).grow(4.0)
+		rr(c, tr, Color(MARK_BLUE, 0.10), 12.0, MARK_BLUE, 3.5)
+		var tag: Rect2 = Rect2(tr.position.x + 4.0, tr.position.y + 4.0, _tw("对位", 11) + 12.0, 18.0)
+		rr(c, tag, MARK_BLUE, 9.0)
+		mid(c, tag, "对位", 11, CARD, 800)
+	if targets.is_empty() and id != "item_frost_bolt":
+		var hr: Rect2 = Rect2(lx + (lw - 54.0) * 0.5, COL_HDR_Y, 54.0, COL_HDR_H)
+		rr(c, hr, GOLD, 10.0)
+		mid(c, hr, "空对位", 12, CARD, 800)
 
 static func draw_drag_overlay(c: CanvasItem, run: RefCounted, drag: Dictionary, preview: Dictionary) -> void:
 	if run == null: return
@@ -1111,6 +1333,8 @@ static func draw_drag_overlay(c: CanvasItem, run: RefCounted, drag: Dictionary, 
 	elif src == "shop": verb = "研习"
 	if bool(preview.get("merge", false)): verb = "【合成升阶】"
 	var plan: Dictionary = _drag_link_plan(run, drag, preview)
+	if bool(preview.get("ok", false)) and not bool(preview.get("to_bag", false)) and not bool(preview.get("merge", false)) and int(preview.get("row", -1)) >= 0 and (str(run.phase) != "boss_drop" and (run.phase != "personal_event" or drag.get("scouting", false))):
+		_draw_lane_assist(c, run.sim, drag, preview)
 	if preview.has("row") and int(preview.get("row", -1)) >= 0:
 		var tr: Rect2 = cell_rect(int(preview.get("row", 0)), int(preview.get("col", 0)), sz)
 		if bool(preview.get("merge", false)):
@@ -1130,9 +1354,9 @@ static func draw_drag_overlay(c: CanvasItem, run: RefCounted, drag: Dictionary, 
 	if id != "" and D.ITEMS.has(id):
 		var fs: Vector2 = cell_rect(0, 0, sz).size
 		var it_copy: Dictionary = drag.get("item", {})
-		if it_copy.is_empty(): it_copy = {"item_id": id, "tier": int(drag.get("tier", 0)), "mods": drag.get("mods", {})}
+		if it_copy.is_empty(): it_copy = {"item_id": id, "tier": int(drag.get("tier", 0)), "enchant": drag.get("enchant", ""), "mods": drag.get("mods", {})}
 		var card_r: Rect2 = Rect2(mouse - fs * 0.5, fs)
-		draw_item_card(c, card_r, it_copy, drag.get("sim_item", {}), {"alpha": 0.86}, run.sim)
+		draw_item_card(c, card_r, it_copy, drag.get("sim_item", {}), {"alpha": 0.86, "sell_price": false}, run.sim)
 		if not src.is_empty():
 			var vw: float = _pw(verb, 13) + 10.0
 			var vr: Rect2 = Rect2(card_r.position.x + (card_r.size.x - vw) * 0.5, card_r.position.y - 26.0, vw, 22.0)

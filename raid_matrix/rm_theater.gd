@@ -29,6 +29,8 @@ const CRIT_C := Color("#D97706")
 const BURN_C := Color("#EA580C")
 const POISON_C := Color("#15803D")
 const WARN_C := Color("#EA580C")
+const DEATH_C := Color("#E11D48")
+const SMALL_MERGE_MULT := 3  # 小额同源飘字按 3 倍时间窗合并
 
 var run: RefCounted = null
 var hovered_skill: int = -1
@@ -43,6 +45,7 @@ var _flash: Dictionary = {}  # 同上 → 剩余秒
 var _shake_t: float = 0.0
 var _shake_dur: float = 0.18
 var _seen_run: RefCounted = null
+var _first_down_shown: bool = false
 
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -58,7 +61,7 @@ func _ready() -> void:
 
 func clear_fx() -> void:
 	_orbs.clear(); _floats.clear(); _rings.clear(); _banners.clear(); _lunge.clear(); _flash.clear()
-	_shake_t = 0.0; hovered_skill = -1
+	_shake_t = 0.0; hovered_skill = -1; _first_down_shown = false
 
 ## 保留空壳：首领技能悬停由下方 2×8 首领技能盘接管，旧调用安全返回 -1。
 func hit_boss_skill(_pos: Vector2) -> int:
@@ -68,6 +71,7 @@ func hit_boss_skill(_pos: Vector2) -> int:
 func consume_events(events: Array) -> void:
 	for ev in events:
 		if ev is Dictionary: _consume(ev)
+	_check_first_down()
 	queue_redraw()
 
 func _consume(e: Dictionary) -> void:
@@ -119,6 +123,9 @@ func _consume(e: Dictionary) -> void:
 		var ftxt: String = "破绽 %.1f 秒" % sec
 		if sec > 0.0:
 			_floats.append({"pos": BOSS_POS + Vector2(0.0, 56.0), "txt": ftxt, "color": CRIT_C, "t": 0.0, "dur": 1.0})
+	elif kind == "cleanse" or kind == "dispel":
+		var cr: int = int(e.get("row", -1))
+		if cr >= 0: _banner("净化 · %s" % str(_hero(cr).get("name", "%d号位" % (cr + 1))), HEAL_C, HEAL_C.darkened(0.3), 2)
 	elif kind == "boss_cast": _banner("正在吟唱 · " + str(e.skill), _s("boss_accent"), _s("dmg"), 2)
 	elif kind == "taunt": _banner("嘲讽 · %d号位" % (int(e.get("row", 0)) + 1), WARN_C, CRIT_C, 2)
 	elif kind == "enrage":
@@ -140,16 +147,27 @@ func _num_txt(v: float, kind: String) -> String:
 	if kind == "heal": return "+" + s
 	if kind == "shield": return "盾−" + s
 	return s + "暴击!" if kind == "crit" else s
-## 固定时间窗，避免连续伤害不断重置计时或把普通伤害算成暴击。
+## 固定时间窗，避免连续伤害不断重置计时或把普通伤害算成暴击；小额同源数字用 3 倍窗口合并。
 func _num_float(at: Vector2, val: float, kind: String, target: String) -> void:
 	if val <= 0.0: return
 	var key := kind + target
+	var small: bool = _small_num(val, target)
 	for fl in _floats:
-		if fl.get("key") == key and fl.t < 0.35:
+		if fl.get("key") != key: continue
+		var both: bool = small and bool(fl.get("small", false))
+		if float(fl["t"]) < (0.35 * SMALL_MERGE_MULT if both else 0.35):
 			fl.value += val
 			fl.txt = _num_txt(fl.value, kind)
 			return
-	_floats.append({"pos": at, "txt": _num_txt(val, kind), "color": _num_col(kind), "t": 0.0, "dur": 0.85, "key": key, "value": val})
+	_floats.append({"pos": at, "txt": _num_txt(val, kind), "color": _num_col(kind), "t": 0.0, "dur": 1.2 if small else 0.85, "key": key, "value": val, "small": small})
+
+## 小额：不超过目标生命上限的 4％（12～80），用于 3 倍同源数字合并。
+func _small_num(val: float, target: String) -> bool:
+	if run == null or run.sim == null: return false
+	var mx: float = 0.0
+	if target == "boss": mx = float(run.sim.boss.get("max_hp", 0.0))
+	elif target.begins_with("hero:"): mx = float(_hero(int(target.trim_prefix("hero:"))).get("max_hp", 0.0))
+	return val <= clampf(mx * 0.04, 12.0, 80.0)
 func _num_col(kind: String) -> Color:
 	match kind:
 		"crit": return CRIT_C
@@ -190,6 +208,23 @@ func _hero_col(row: int) -> Color:
 	return D.HEROES.get(str(h.get("hero_id", "")), {}).get("theme_color", Color("#4A90E2"))
 func _alive(h: Dictionary) -> bool: return bool(h.get("alive", not bool(h.get("downed", false))))
 
+## 首位阵亡关键反馈：优先读 sim.first_down，缺失时回退为“第一名倒地的英雄”。
+func _check_first_down() -> void:
+	if _first_down_shown or run == null or run.sim == null: return
+	var sim: RefCounted = run.sim
+	var hero: String = ""
+	var fd: Variant = sim.get("first_down")
+	if fd is Dictionary: hero = str((fd as Dictionary).get("hero", ""))
+	if hero == "":
+		for h in sim.heroes:
+			if bool(h.get("downed", false)): hero = str(h.get("name", "")); break
+	if hero == "": return
+	_first_down_shown = true
+	var row: int = -1
+	for h in sim.heroes:
+		if str(h.get("name", "")) == hero: row = int(h.get("row", -1)); break
+	_banner("首位阵亡 · " + ("%d号位 " % (row + 1) if row >= 0 else "") + hero, DEATH_C, DEATH_C, 5)
+
 # ── 帧更新 ────────────────────────────────────────────────────────────────────
 func _process(dt: float) -> void:
 	# rm_main 在 Batch 4 接管该定位前的兜底：始终保持在 52..184 的 1244×132 舞台内，防止旧尺寸裁切。
@@ -198,6 +233,7 @@ func _process(dt: float) -> void:
 	_t += dt
 	if run != null and run != _seen_run:
 		_seen_run = run; clear_fx()
+	_check_first_down()
 	for arr in [_orbs, _floats, _rings, _banners]:
 		for k in range(arr.size() - 1, -1, -1):
 			arr[k]["t"] = float(arr[k]["t"]) + dt

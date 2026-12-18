@@ -8,6 +8,7 @@ const HOLD_MS := 220
 const BEAM_LIFE := 0.28
 const FLASH_LIFE := 0.22
 
+signal focus_requested(col: int)
 signal state_changed
 signal hero_selected(row: int)
 signal hover_changed(info: Dictionary)
@@ -27,6 +28,7 @@ var backpack_open: bool = false
 var sell_drop_rect: Rect2 = Rect2()
 var bag_drop_rect: Rect2 = Rect2()   # 顶部「背包 B」按钮全局矩形：拖到此处即收入背包
 var swap_src: int = -1
+var scouting := false
 var dragging: Dictionary = {}
 var _pending: Dictionary = {}   # 按下物品后等待判定单击 / 拖动
 var net: Node = null   # 可选 rm_net.gd：行头身份胶囊 + 行权限校验
@@ -230,7 +232,7 @@ func _hover_at(pos: Vector2) -> void:
 	_hover_boss_talent = int(info.get("talent_idx", -1)) if str(info.get("kind", "")) == "boss_talent" else -1
 	_set_hover(info)
 
-## TACTIC 响应技能单击：返回 [uid, rect]；非 TACTIC 或无备选条件返回空数组。
+## 单击有备选触发条件的技能。
 func _tactic_payload(uid: int) -> Array:
 	if run == null:
 		return []
@@ -238,7 +240,7 @@ func _tactic_payload(uid: int) -> Array:
 	if it.is_empty():
 		return []
 	var def: Dictionary = D.ITEMS.get(str(it.get("item_id", "")), {})
-	if str(def.get("category", "")) != "TACTIC" or (def.get("selectable_conditions", []) as Array).is_empty():
+	if (def.get("selectable_conditions", []) as Array).is_empty():
 		return []
 	var row: int = int(it.get("row", -1))
 	var rect: Rect2 = R.bag_cell_rect(int(it.get("col", 0)), int(it.get("size", 1))) if row < 0 else R.cell_rect(row, int(it.get("col", 0)), int(it.get("size", 1)))
@@ -550,11 +552,13 @@ func _on_press(pos: Vector2) -> void:
 				queue_redraw()
 				return
 			swap_src = -1
-			run.selected_row = r
 			emit_signal("hero_selected", r)
 			queue_redraw()
 			return
 	if _boss_skill_hit(pos) >= 0 or _boss_talent_hit(pos) >= 0:
+		var col := _col_of_x(pos.x)
+		if (scouting or run.phase == "prep") and col >= 0:
+			focus_requested.emit(col)
 		return
 	var hit: Dictionary = _board_hit(pos)
 	if hit.is_empty():
@@ -650,15 +654,16 @@ func _draw() -> void:
 	if run == null:
 		return
 	R.draw_top_hud(self, run)
-	if not (str(run.phase) in ["personal_event", "boss_drop"]):
+	if scouting or not (str(run.phase) in ["personal_event", "boss_drop"]):
 		R.draw_boss_board(self, run, _hover_skill, visual_sub_dt, _hover_boss_talent)
 	R.draw_hero_headers(self, run, swap_src, net, _hover_hero_skill)
 	R.draw_matrix_grid(self, run)
 	var item_mode: bool = not dragging.is_empty()
 	var preview: Dictionary = _preview_for(dragging.get("mouse", Vector2.ZERO))
+	var show_sell: bool = str(run.phase) in ["personal_event", "boss_drop"]
 	for it in run.loadout:
 		var uid: int = int(it.get("uid", -1))
-		var opts: Dictionary = {}
+		var opts: Dictionary = {"sell_price": show_sell}
 		if item_mode:
 			if uid == int(dragging.get("uid", -1)) and not dragging.has("source"):
 				opts["dim"] = true
@@ -674,6 +679,13 @@ func _draw() -> void:
 		R.draw_item_card(self, rect, it, _sim_item(uid), opts, run.sim, visual_sub_dt)
 		if uid == locked_uid:
 			_draw_lock_ring(rect)
+	if run.focus_col >= 0 and (scouting or run.phase in ["prep", "combat"]) and not item_mode:
+		var rect := R.boss_cell_rect(0, run.focus_col).merge(R.cell_rect(3, run.focus_col))
+		var ink := Color("#097BB4")
+		draw_rect(rect.grow(3), ink, false, 3.0)
+		draw_circle(Vector2(rect.get_center().x, rect.position.y), 6, ink)
+	if not item_mode:
+		R.draw_first_battle_guide(self, run)
 	R.draw_board_fx(self, _beams, _flashes)
 	if backpack_open:
 		R.draw_backpack_drawer(self, run, _drag_state(), _hover_uid)
@@ -699,6 +711,7 @@ func draw_drag_layer(c: CanvasItem) -> void:
 			payload["mods"] = it_d.get("mods", {})
 		payload["sim_item"] = _sim_item(int(dragging.get("uid", -1)))
 	var preview: Dictionary = _preview_for(dragging.get("mouse", Vector2.ZERO))
+	payload["scouting"] = scouting
 	R.draw_drag_overlay(c, run, payload, preview)
 
 func _draw_lock_ring(rect: Rect2) -> void:

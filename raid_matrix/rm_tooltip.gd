@@ -21,7 +21,7 @@ const COND_ROW_H := 30.0
 const COND_TITLE_H := 30.0
 const COND_PAD := 10.0
 const ENCH_ORDER: Array[String] = ["fiery", "toxic", "shielded", "restorative", "turbo", "icy", "shiny", "radiant"]
-const HOVER_HINT := "右键查看全品阶与附魔预览"
+const HOVER_HINT := "右键检视全部条件、品阶与附魔"
 const INSP_W := 1160.0
 const INSP_H := 680.0
 const INSP_PAD := 20.0
@@ -137,7 +137,7 @@ func show_info(info: Dictionary, anchor_rect: Rect2, run: RefCounted, sim: RefCo
 			_build_talent(info, run)
 		"boss_skill":
 			_accent = R.RED
-			_build_boss_skill(info)
+			_build_boss_skill(info, sim)
 		"boss_talent":
 			_accent = R.RED
 			_build_boss_talent(info)
@@ -175,6 +175,7 @@ func show_condition_picker(uid: int, item: Dictionary, anchor_rect: Rect2, on_pi
 		cur = str(def.get("default_condition", ""))
 	var max_w: float = 0.0
 	for c in conds:
+		if item.get("row", -1) == 0 and str(c).begins_with("ALLY_ABOVE"): continue
 		var label: String = str(D.CONDITION_LABELS.get(str(c), str(c)))
 		_cond_rows.append({"cond": str(c), "text": label, "on": str(c) == cur})
 		max_w = maxf(max_w, R._tw(label, 14) + 44.0)
@@ -417,6 +418,7 @@ func _build_item(info: Dictionary, run, sim) -> void:
 			if int(x.get("uid", -2)) == int(item.get("uid", -1)):
 				si = x
 				break
+	if si.is_empty(): si = item
 	var en: Dictionary = {}
 	var en_id: String = str(item.get("enchant", si.get("enchant", "")))
 	if D.ENCHANTS.has(en_id): en = D.ENCHANTS[en_id]
@@ -428,11 +430,11 @@ func _build_item(info: Dictionary, run, sim) -> void:
 		{"text": D.TIER_NAMES[t] + "阶", "color": D.TIER_COLORS[t]}]})
 	_sections.append({"t": "title", "text": str(def.get("name", iid)), "color": R.TEXT,
 		"badge": ({"text": "【" + str(en.get("name", "")) + "】", "color": en.get("color", R.GOLD)} if not en.is_empty() else {})})
-	_sections.append({"t": "trig", "items": _trigger_pills(iid, def, t, si, item.get("mods", {}))})
+	if str(def.get("trigger_mode", "")) == "CONDITION":
+		var cur: String = _cur_cond(def, item if str(item.get("condition", "")) != "" else si)
+		_sections.append({"t": "enchant", "text": "当前触发条件：" + _fw(str(D.CONDITION_LABELS.get(cur, cur))), "color": R.BURN})
+	_sections.append({"t": "trig", "items": _trigger_pills(iid, def, t, si, item.get("mods", {}), sim)})
 	_sections.append({"t": "body", "text": _fw(E.format_desc(iid, t, si, sim)), "color": R.TEXT})
-	var cond_txt: String = _cond_list_text(def, item)
-	if cond_txt != "":
-		_sections.append({"t": "box", "text": _fw(cond_txt), "color": R.BURN})
 	var extra: String = _fw(E.format_extra(iid, t))
 	if extra != "": _sections.append({"t": "box", "text": extra, "color": R.VIOLET})
 	if not en.is_empty():
@@ -472,18 +474,34 @@ func _build_talent(info: Dictionary, run) -> void:
 	_sections.append({"t": "body", "text": _fw(D.format_skill_desc(sid, t)), "color": R.TEXT})
 	_sections.append(_hover_hint())
 
-func _build_boss_skill(info: Dictionary) -> void:
+func _build_boss_skill(info: Dictionary, sim = null) -> void:
 	var sk: Dictionary = info.get("skill", {})
 	if sk.is_empty(): return
 	var resp: bool = str(sk.get("trigger_mode", "")) == "RESPONSE"
 	_sections.append({"t": "chips", "items": [
 		{"text": "首领技能", "color": R.RED},
-		{"text": "目标 " + str(R._target_label(str(sk.get("target", "HATE_TARGET")))), "color": R.MUTED},
+		{"text": "目标 " + R.skill_target_text(sk, sim), "color": R.MUTED},
 		{"text": "响应" if resp else ("大招" if bool(sk.get("is_ultimate", false)) else "常规"), "color": R.RED}]})
 	_sections.append({"t": "title", "text": str(sk.get("name", "首领技能")), "color": R.RED, "badge": {}})
 	_sections.append({"t": "trig", "items": _boss_triggers(sk, resp)})
 	_sections.append({"t": "body", "text": _fw(_boss_skill_parts(sk, resp)), "color": R.TEXT})
+	for n in _boss_threat_notes(sk, sim): _sections.append(n)
 	_sections.append(_hover_hint())
+
+## 首领技能悬停/检视时的实时威胁补充：嘲讽改打目标、二阶段危险列；无则不加行。
+func _boss_threat_notes(sk: Dictionary, sim) -> Array:
+	var out: Array = []
+	if sim == null: return out
+	if str(sk.get("target", "HATE_TARGET")) == "HATE_TARGET":
+		var h: Dictionary = sim.get_hate_target()
+		if not h.is_empty() and float(h.get("taunt_t", 0.0)) > 0.0:
+			out.append({"t": "box", "text": "嘲讽生效：本次攻击改打 %d号位（%s）。" % [int(h.get("row", 0)) + 1, str(h.get("name", ""))], "color": R.RED})
+	var p2d: Array = (sim.boss.get("phase2_def", {}) as Dictionary).get("danger_cols", [])
+	if not p2d.is_empty() and int(sim.boss.get("phase_idx", 1)) < 2:
+		var cs: Array[String] = []
+		for d in p2d: cs.append("C%d" % (int(d) + 1))
+		out.append({"t": "box", "text": "二阶段危险列：" + " / ".join(cs), "color": R.VIOLET})
+	return out
 
 func _build_boss_talent(info: Dictionary) -> void:
 	var tid: String = str(info.get("talent_id", ""))
@@ -568,6 +586,7 @@ func _boss_skill_parts(sk: Dictionary, resp: bool) -> String:
 	if resp:
 		var rc: String = str(sk.get("response_cond", ""))
 		parts.append("响应条件：" + str(RESP_COND.get(rc, rc)))
+		if sk.get("id") == "sentinel_jam_pulse": parts.append("减速累计触发最多的一列。")
 	if float(sk.get("charge_up", 0.0)) > 0.0: parts.append("为上方相邻首领技能槽充能 %.1f 秒" % float(sk.get("charge_up", 0.0)))
 	if float(sk.get("haste_up", 0.0)) > 0.0: parts.append("为上方相邻首领技能槽加速 %.1f 秒" % float(sk.get("haste_up", 0.0)))
 	if float(sk.get("boss_shield", 0.0)) > 0.0: parts.append("自身获得 %d 护盾" % int(roundf(float(sk.get("boss_shield", 0.0)))))
@@ -589,7 +608,7 @@ func _entry_tier(e: Variant) -> int:
 	return clampi(int((e as Dictionary).get("tier", st)) if e is Dictionary else st, 0, D.TIER_NAMES.size() - 1)
 
 ## 技能触发大胶囊：22px 粗体（冷却/被动/条件）+ 紧随其后的暴击/弹药小胶囊。
-func _trigger_pills(iid: String, def: Dictionary, tier: int, si: Dictionary, mods: Dictionary = {}) -> Array:
+func _trigger_pills(iid: String, def: Dictionary, tier: int, si: Dictionary, mods: Dictionary = {}, sim = null) -> Array:
 	var mode: String = str(def.get("trigger_mode", "CD"))
 	var cd: float = D.effective_cd(iid, tier, mods)
 	var out: Array = []
@@ -597,10 +616,13 @@ func _trigger_pills(iid: String, def: Dictionary, tier: int, si: Dictionary, mod
 		out.append({"text": "被动", "color": R.GREEN, "sz": 22})
 	elif mode == "CONDITION":
 		var icd: float = float(def.get("internal_cd", 0.0))
-		out.append({"text": "条件 · 限 1 次" if icd >= 900.0 else ("条件 · 冷却 %.1f 秒" % icd if icd > 0.0 else "条件触发"), "color": R.BURN, "sz": 22})
+		out.append({"text": "条件 · 冷却 %.1f 秒" % icd if icd > 0.0 else "条件触发", "color": R.BURN, "sz": 22})
 	else:
 		out.append({"text": "%.1f 秒" % cd, "color": R.CYAN, "sz": 22})
-	out.append({"text": "暴击 %d％" % int(roundf(E.crit_chance({"item_id": iid, "tier": tier, "live_crit": float(si.get("live_crit", 0.0))}) * 100.0)), "color": R.VIOLET, "sz": 15})
+	var h: Dictionary = sim._hero_by_row(si.get("row", -1)) if sim != null else {}
+	var rate := E.crit_chance(si, h, sim)
+	var crit_text := "暴击 %d％" % roundi(rate * 100.0) if rate <= 1.0 else "必暴 ×%.2f" % E.crit_mult(h, si, sim)
+	out.append({"text": crit_text, "color": R.VIOLET, "sz": 15})
 	var amax: int = int(si.get("ammo_max", def.get("ammo_max", 0)))
 	if amax > 0:
 		var acur: int = int(si.get("ammo", amax))
@@ -617,20 +639,28 @@ func _enchant_text(en: Dictionary, t: int) -> String:
 		if desc.contains(needle): desc = desc.replace(needle, str(vals[t]))
 	return _fw(desc)
 
-## 条件技能的全部可用条件（悬浮窗与检视面板共用）：当前条件 ●（当前），其余 ○。
-func _cond_list_text(def: Dictionary, item: Dictionary) -> String:
+## 当前条件（悬浮窗只显示这一条；条件技的其余变体与例外仅在右键检视中列出）。
+func _cur_cond(def: Dictionary, holder: Dictionary) -> String:
+	var cur: String = str(holder.get("condition", ""))
+	return cur if cur != "" else str(def.get("default_condition", ""))
+
+## 检视面板的全部可用条件：当前条件 ●（当前），其余 ○；带 cond_fmt 的条件附上该条件的实际效果。
+func _cond_list_text(def: Dictionary, item: Dictionary, tier: int = -1) -> String:
 	if str(def.get("trigger_mode", "")) != "CONDITION":
 		return ""
 	var conds: Array = def.get("selectable_conditions", [])
 	if conds.is_empty():
 		return ""
-	var cur: String = str(item.get("condition", ""))
-	if cur == "":
-		cur = str(def.get("default_condition", ""))
+	var cur: String = _cur_cond(def, item)
+	var cf: Dictionary = def.get("cond_fmt", {})
+	var iid: String = str(def.get("id", ""))
 	var lines: Array[String] = ["全部可用条件（单击技能可切换）：" if conds.size() > 1 else "触发条件："]
 	for c in conds:
 		var on: bool = str(c) == cur
-		lines.append(("● " if on else "○ ") + str(D.CONDITION_LABELS.get(str(c), str(c))) + ("（当前）" if on else ""))
+		var label: String = str(D.CONDITION_LABELS.get(str(c), str(c)))
+		if tier >= 0 and cf.has(str(c)):
+			label += "：" + _fw(E.format_desc(iid, tier, {"condition": str(c)}, null))
+		lines.append(("● " if on else "○ ") + label + ("（当前）" if on else ""))
 	return "\n".join(lines)
 
 func _deep(col: Color) -> Color:
@@ -677,10 +707,10 @@ func _build_insp_item() -> void:
 	_insp_sections.append({"t": "title", "text": str(def.get("name", iid)), "color": R.TEXT, "badge": badge})
 	_insp_sections.append({"t": "sp", "h": 6.0})
 	var pre_si: Dictionary = _insp_preview_sim()
-	_insp_sections.append({"t": "trig", "items": _trigger_pills(iid, def, t, pre_si, _insp_item.get("mods", {}))})
+	_insp_sections.append({"t": "trig", "items": _trigger_pills(iid, def, t, pre_si, _insp_item.get("mods", {}), _insp_sim)})
 	_insp_sections.append({"t": "sp", "h": 8.0})
 	_insp_sections.append({"t": "body", "text": _fw(E.format_desc(iid, t, pre_si, _insp_sim)), "color": R.TEXT})
-	var cond_txt: String = _cond_list_text(def, _insp_item)
+	var cond_txt: String = _cond_list_text(def, _insp_item, t)
 	if cond_txt != "":
 		_insp_sections.append({"t": "sp", "h": 6.0})
 		_insp_sections.append({"t": "box", "text": _fw(cond_txt), "color": R.BURN})
@@ -734,7 +764,7 @@ func _build_insp_boss_skill() -> void:
 	var resp: bool = str(sk.get("trigger_mode", "")) == "RESPONSE"
 	_insp_sections.append({"t": "chips", "items": [
 		{"text": "首领技能", "color": R.RED},
-		{"text": "目标 " + str(R._target_label(str(sk.get("target", "HATE_TARGET")))), "color": R.MUTED},
+		{"text": "目标 " + R.skill_target_text(sk, _insp_sim), "color": R.MUTED},
 		{"text": "响应" if resp else ("大招" if bool(sk.get("is_ultimate", false)) else "常规"), "color": R.RED}]})
 	_insp_sections.append({"t": "sp", "h": 8.0})
 	_insp_sections.append({"t": "title", "text": str(sk.get("name", "首领技能")), "color": R.RED, "badge": {}})
@@ -742,6 +772,9 @@ func _build_insp_boss_skill() -> void:
 	_insp_sections.append({"t": "trig", "items": _boss_triggers(sk, resp)})
 	_insp_sections.append({"t": "sp", "h": 8.0})
 	_insp_sections.append({"t": "body", "text": _fw(_boss_skill_parts(sk, resp)), "color": R.TEXT})
+	for n in _boss_threat_notes(sk, _insp_sim):
+		_insp_sections.append({"t": "sp", "h": 6.0})
+		_insp_sections.append(n)
 
 func _build_insp_boss_talent() -> void:
 	var td: Dictionary = D.BOSS_TALENTS.get(_insp_talent_id, {})
@@ -775,7 +808,7 @@ func _insp_preview_item() -> Dictionary:
 
 ## 预览用 sim_item：保留实时成长值，剔除当前冷却/冻结/减速等战斗中瞬时状态，附魔按当前选择覆盖。
 func _insp_preview_sim() -> Dictionary:
-	var si: Dictionary = _insp_sim_item.duplicate()
+	var si: Dictionary = (_insp_sim_item if not _insp_sim_item.is_empty() else _insp_item).duplicate()
 	for k in ["current_cd", "freeze_t", "haste_t", "slow_t", "trigger_lock"]:
 		si.erase(k)
 	if not si.is_empty() or _insp_enchant != "":
@@ -1105,7 +1138,7 @@ func _draw_boss_archive(c: CanvasItem, r: Rect2) -> void:
 		R._boss_skill_icon(c, Vector2(r.position.x + r.size.x * 0.5, r.position.y + 84.0), sk, bool(sk.get("is_ultimate", false)), false)
 		R.mid(c, Rect2(r.position.x + 10.0, r.position.y + 116.0, r.size.x - 20.0, 32.0), str(sk.get("name", "")), 22, R.TEXT, 800)
 		_wrapped_c(c, _fw(R._skill_fx(sk)), r.position.x + 28.0, r.position.y + 154.0, r.size.x - 56.0, 14, R.TEXT, 500)
-		R.mid(c, Rect2(r.position.x + 10.0, r.end.y - 42.0, r.size.x - 20.0, 20.0), "目标 " + str(R._target_label(str(sk.get("target", "HATE_TARGET")))), 13, R.MUTED, 600)
+		R.mid(c, Rect2(r.position.x + 10.0, r.end.y - 42.0, r.size.x - 20.0, 20.0), "目标 " + R.skill_target_text(sk, _insp_sim), 13, R.MUTED, 600)
 
 func _draw_inspect_section(c: CanvasItem, s: Dictionary, x: float, y: float) -> void:
 	var w: float = 744.0

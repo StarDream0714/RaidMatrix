@@ -1,21 +1,33 @@
 extends RefCounted
-## Raid Matrix（团队纵横矩阵）v0.3 局内流程：职业独占商店 / 角色等级经验 / 个人奇遇 / 首领单件掉落分配。
+## Raid Matrix（团队纵横矩阵）v0.7 局内流程：职业商店 / 胜场等级 / 个人奇遇 / 首领单件掉落。
 ## 纯逻辑零 UI；推挤、背包与合成底层运算全部委托 rm_bag.gd，sim 始终同步预览。
 const D := preload("res://raid_matrix/rm_data.gd")
 const Sim := preload("res://raid_matrix/rm_sim.gd")
 const Bag := preload("res://raid_matrix/rm_bag.gd")
 const AI := preload("res://raid_matrix/rm_ai.gd")
-const SHOP_OFFERS := 4
 const ACT_GIFTS := 3
 const GIFT_LIMIT_MSG := "本幕战术传授次数已用完（每幕限 3 次）"
 const TIER_COST_MULT: Array[float] = [1.0, 1.35, 1.8, 2.4]
 const TIER_SELL_MULT: Array[float] = [0.5, 0.75, 1.1, 1.6]
+## ── 营地商店：一类主题一份货池；同族商店（职业 / 品阶）同屏至多 1 家 ──────────────
+const SHOP_TIER: Dictionary = {"shop_bronze": 0, "shop_silver": 1, "shop_gold": 2, "shop_diamond": 3}
+const SHOP_CLASS: Dictionary = {"shop_tank": "TANK", "shop_melee": "MELEE", "shop_caster": "CASTER", "shop_healer": "HEALER"}
+const SHOP_WEIGHTS: Dictionary = {
+	"shop_role": [6, 4, 3], "shop_bronze": [3, 1, 1], "shop_silver": [3, 2, 1], "shop_gold": [0, 3, 2], "shop_diamond": [0, 0, 3],
+	"shop_heavy": [0, 2, 2], "shop_cross": [0, 1, 1], "shop_support": [0, 2, 2], "shop_high": [0, 0, 2],
+	"shop_enchant": [0, 3, 3], "shop_burn": [2, 2, 2], "shop_shield": [2, 2, 2], "shop_ammo": [2, 2, 2],
+	"shop_poison": [2, 2, 2], "shop_freeze": [2, 2, 2], "shop_weapon": [2, 2, 2], "shop_spell": [2, 2, 2],
+	"shop_tank": [2, 2, 2], "shop_melee": [2, 2, 2], "shop_caster": [2, 2, 2], "shop_healer": [2, 2, 2],
+}
 
+var difficulty := 0
+var focus_col := -1
+var battle_total := 0.0
 var node_idx: int = 0; var revive_coins: int = D.REVIVE_COINS; var phase: String = "prep"; var selected_row: int = 0; var gifts_left: int = ACT_GIFTS
 var status_msg: String = ""; var last_overflowed: bool = false; var last_merged_uid: int = -1; var rng := RandomNumberGenerator.new(); var next_uid: int = 1
 var roster: Array[Dictionary] = []; var loadout: Array[Dictionary] = []; var stashes: Array[Array] = [[], [], [], []]; var relics: Array[String] = []
 var combat_seed: int = 0
-var shops: Array[Array] = []; var discount_active: bool = false; var free_reroll: Array[bool] = [false, false, false, false]; var boss_hp_mult: float = 1.0; var hero_hp_mult: float = 1.0
+var boss_hp_mult: float = 1.0; var hero_hp_mult: float = 1.0
 var personal_events: Array[Dictionary] = []; var boss_drop: Dictionary = {}; var boss_map: Dictionary = {}
 var sim: RefCounted = null
 static var _seed_seq: int = 0
@@ -30,9 +42,8 @@ func all_stash_items() -> Array[Dictionary]:
 	for r: int in D.ROWS: out.append_array(stash_of(r))
 	return out
 func current_boss_idx() -> int:
-	if boss_map.has(node_idx): return int(boss_map[node_idx])
-	var hits: Array = D.CAMPAIGN.slice(clampi(node_idx, 0, D.CAMPAIGN.size() - 1)).filter(func(n: Dictionary) -> bool: return str(n.type) == "battle")
-	return int(hits[0].boss_idx) if not hits.is_empty() else 0
+	var next := node_idx + 2 - node_idx % 3
+	return int(boss_map.get(next, D.CAMPAIGN[next].boss_idx))
 func unlocked_cols() -> Array[int]:
 	var cols: Array[int] = []; cols.assign(D.ACT_UNLOCKED_COLS.get(current_act(), [])); return cols
 func row_items(row: int) -> Array[Dictionary]:
@@ -41,11 +52,12 @@ func find_item(uid: int) -> Dictionary:
 	var hit: Array = (loadout + all_stash_items()).filter(func(it: Dictionary) -> bool: return int(it.uid) == uid)
 	return hit[0] as Dictionary if not hit.is_empty() else {}
 
-## 商品价格：优先个人折扣（6 折），其次兼容字段 discount_active（6 折），否则原价。
+## 商品价格：个人折扣只作用于正在进行的奇遇商店（整次有效，含刷新后的商品）。
 func offer_price(offer: Dictionary, row: int = -1) -> int:
+	if offer.is_empty(): return 0
 	var cost: int = int(offer.get("cost", 0))
-	var off: bool = (row >= 0 and row < roster.size() and bool(roster[row].get("discount", false))) or discount_active
-	return int(offer.get("cost", 0)) if offer.is_empty() or not off else maxi(1, int(round(float(cost) * 0.6)))
+	var off := _event_shop_active(row) and bool(roster[row].discount)
+	return maxi(1, int(round(float(cost) * 0.6))) if off else cost
 func item_sell_price(item_id: String, tier: int) -> int:
 	if not D.ITEMS.has(item_id) or Bag.is_core(item_id): return 0
 	return maxi(1, int(round(float(D.ITEMS[item_id].cost) * TIER_SELL_MULT[clampi(tier, 0, D.Tier.DIAMOND)])))
@@ -69,20 +81,20 @@ func _same_tier_owned(row: int, item_id: String, tier: int) -> Dictionary:
 		if str(it.get("item_id", "")) == item_id and int(it.get("tier", 0)) == tier: return it
 	return {}
 
-func _clamp_offer_tier(row: int, item_id: String, rolled_tier: int) -> int:
+func _clamp_offer_tier(row: int, item_id: String, rolled_tier: int, floor_tier: int = 0) -> int:
 	var min_t: int = _min_owned_tier(row, item_id)
-	if min_t >= 0 and min_t < D.Tier.DIAMOND: return min_t
-	return clampi(rolled_tier, 0, D.Tier.DIAMOND)
+	if min_t >= 0 and min_t < D.Tier.DIAMOND: return maxi(min_t, floor_tier)
+	return maxi(clampi(rolled_tier, 0, D.Tier.DIAMOND), floor_tier)
 
 func can_upgrade_offer(row: int, offer: Dictionary) -> bool:
 	if row < 0 or row >= D.ROWS: return false
 	var id: String = str(offer.get("item_id", ""))
 	return D.ITEMS.has(id) and not Bag.is_core(id) and not _same_tier_owned(row, id, int(offer.get("tier", 0))).is_empty()
 
-func _merge_same_tier(row: int, item_id: String, tier: int) -> bool:
+func _merge_same_tier(row: int, item_id: String, tier: int, enchant: String = "") -> bool:
 	var dst: Dictionary = _same_tier_owned(row, item_id, tier)
 	if dst.is_empty(): return false
-	Bag.merge_into(dst, {"enchant": ""})
+	Bag.merge_into(dst, {"enchant": enchant})
 	last_merged_uid = int(dst.uid)
 	return true
 
@@ -93,81 +105,51 @@ static func fresh_seed() -> int:
 	_seed_seq += 1
 	return maxi(1, int((r.randi() ^ int(Time.get_ticks_usec()) ^ (_seed_seq * 2654435761)) & 0x7fffffff))
 
-func new_run(seed_val: int = -1) -> void:
+func new_run(seed_val: int = -1, intro: bool = false, mode: int = 0) -> void:
+	difficulty = clampi(mode, 0, D.DIFFICULTY_NAMES.size() - 1)
 	if seed_val < 0: seed_val = fresh_seed()
+	focus_col = -1
+	battle_total = 0.0
 	rng.seed = seed_val; combat_seed = rng.randi()
-	node_idx = 0; revive_coins = D.REVIVE_COINS; phase = "prep"; selected_row = 0; next_uid = 1
-	gifts_left = ACT_GIFTS; status_msg = ""; last_overflowed = false; last_merged_uid = -1; discount_active = false
-	boss_hp_mult = 1.0; hero_hp_mult = 1.0; free_reroll = [false, false, false, false]; boss_drop = {}
+	node_idx = 2 if intro else 0; revive_coins = D.REVIVE_COINS; phase = "prep"; selected_row = 0; next_uid = 1
+	gifts_left = ACT_GIFTS; status_msg = ""; last_overflowed = false; last_merged_uid = -1
+	boss_hp_mult = 0.8 if intro else 1.0 # 跳过首座营地的引导战，首胜后恢复。
+	hero_hp_mult = 1.0; boss_drop = {}
 	boss_map = {14: [4, 9, 10][rng.randi_range(0, 2)], 23: [7, 11][rng.randi_range(0, 1)]}
-	roster.clear(); loadout.clear(); stashes = [[], [], [], []]; relics.clear(); shops.clear(); personal_events.clear()
+	roster.clear(); loadout.clear(); stashes = [[], [], [], []]; relics.clear(); personal_events.clear()
 	var cols: Array[int] = unlocked_cols()
 	for r: int in D.ROWS:
 		var hid: String = D.HERO_ORDER[r]; var core_id: String = str(D.HEROES[hid].default_core_id)
-		roster.append({"row": r, "hero_id": hid, "core_id": core_id, "gold": D.START_GOLD, "level": 1, "xp": 0, "max_hp_bonus": 0, "skills": [], "discount": false, "free_reroll": false, "perm_buffs": {"dmg": 0, "shield": 0, "heal": 0, "crit": 0.0}, "altar_used_act": 0, "once_events": []})
-		shops.append([])
+		roster.append({"row": r, "hero_id": hid, "core_id": core_id, "gold": D.START_GOLD, "level": 1, "max_hp_bonus": 0, "skills": [], "discount": false, "free_reroll": false, "perm_buffs": {"dmg": 0, "shield": 0, "heal": 0, "crit": 0.0}, "altar_used_act": 0})
 		personal_events.append(_blank_event())
 		loadout.append(Bag.make_item(_new_uid(), str(D.CORES[core_id].core_item_id), r, cols[0], D.Tier.BRONZE))
-		loadout.append(Bag.make_item(_new_uid(), D.STARTER_ITEMS[r], r, cols[1], D.Tier.BRONZE)); roll_shop(r)
+		loadout.append(Bag.make_item(_new_uid(), D.STARTER_ITEMS[r], r, cols[1], D.Tier.BRONZE))
 	_enter_current_node(); sync_preview_sim()
 func _setup_sim(seed_val: int) -> void:
-	for it: Dictionary in loadout: it["enchant"] = str(it.get("enchant", ""))
+	for it: Dictionary in loadout:
+		it["enchant"] = str(it.get("enchant", ""))
+		if it.row == 0 and str(it.get("condition", "")).begins_with("ALLY_ABOVE"):
+			it.condition = "ANY_ALLY_DEBUFF_GTE_3_OR_FROZEN" if it.item_id == "item_guard_stance" else "BOSS_CASTING_ULTIMATE"
 	var s := Sim.new()
-	s.setup(current_boss_idx(), roster, loadout, seed_val, {"unlocked_cols": unlocked_cols(), "relics": relics, "boss_hp_mult": boss_hp_mult, "hero_hp_mult": hero_hp_mult})
+	var idx := current_boss_idx()
+	var enemy: Dictionary = D.BOSSES[idx]
+	var hp_scale := boss_hp_mult
+	if enemy.get("is_boss", false): hp_scale *= D.BOSS_HP_SCALE[difficulty][enemy.act - 1]
+	s.setup(idx, roster, loadout, seed_val, {"unlocked_cols": unlocked_cols(), "relics": relics, "boss_hp_mult": hp_scale, "hero_hp_mult": hero_hp_mult})
 	for i: int in mini(s.items.size(), loadout.size()): s.items[i]["uid"] = int(loadout[i].uid)
 	sim = s
 func _sync_sim_seed() -> void: _setup_sim(combat_seed)
 func sync_preview_sim() -> void: _setup_sim(rng.randi())
 
-## 职业独占商店：4 件本职业常规道具；第 3 幕 5％ 概率刷本职业 3 格神器（其余 3 件 1 格）。
-## 总格数 <= 6 且最多 2 件 2 格，便于 UI 双货架 1:1 装下零溢出。
-func roll_shop(row: int) -> void:
-	if row < 0 or row >= D.ROWS: return
-	var role: String = str(D.CORES[str(roster[row].core_id)].role)
-	var pool1: Array[String] = []; var pool2: Array[String] = []; var arts: Array[String] = []
-	_collect_shop_pools(row, role, pool1, pool2, arts, true)
-	if pool1.is_empty(): _collect_shop_pools(row, role, pool1, pool2, arts, false)
-	var max_t: int = _act_max_tier()
-	var tiers: Array = D.ACT_SHOP_TIERS.get(current_act(), [0, 0, 0, 0]); var out: Array = []
-	if not arts.is_empty() and rng.randf() < 0.05:
-		var aid: String = arts[rng.randi_range(0, arts.size() - 1)]
-		out.append(_offer(aid, _clamp_offer_tier(row, aid, D.Tier.GOLD)))
-		for i: int in SHOP_OFFERS - 1:
-			var pick: Array = _draw_tiered(pool1, 0, max_t, tiers)
-			if not pick.is_empty(): out.append(_offer(str(pick[0]), _clamp_offer_tier(row, str(pick[0]), int(pick[1]))))
-	else:
-		var twos: int = rng.randi_range(0, 2) if not pool2.is_empty() else 0
-		for i: int in SHOP_OFFERS:
-			var pool: Array[String] = pool2 if i < twos and not pool2.is_empty() else pool1
-			var pick: Array = _draw_tiered(pool, 0, max_t, tiers)
-			if not pick.is_empty(): out.append(_offer(str(pick[0]), _clamp_offer_tier(row, str(pick[0]), int(pick[1]))))
-	shops[row] = out
-## 商店候选池：按幕封顶 min_tier；纯钻件满钻后永远跳过；skip_max 时跳过所有已满钻物品。
-func _collect_shop_pools(row: int, role: String, pool1: Array[String], pool2: Array[String], arts: Array[String], skip_max: bool) -> void:
-	pool1.clear(); pool2.clear(); arts.clear()
-	var max_t: int = _act_max_tier()
-	for id: String in D.ITEMS:
-		var def: Dictionary = D.ITEMS[id]
-		if int(def.size) > 2 or int(def.get("min_tier", 0)) > max_t: continue
-		var owned: int = _min_owned_tier(row, id)
-		if int(def.get("min_tier", 0)) >= D.Tier.DIAMOND and owned >= D.Tier.DIAMOND: continue
-		if skip_max and owned >= D.Tier.DIAMOND: continue
-		if bool(def.get("is_artifact", false)):
-			if current_act() == 3 and str(def.pool_role) == role: arts.append(id)
-		elif not bool(def.get("is_core", false)) and str(def.pool_role) == role:
-			(pool2 if int(def.size) == 2 else pool1).append(id)
-func reroll_shop(row: int) -> bool:
-	if row < 0 or row >= D.ROWS: return false
-	if bool(roster[row].get("free_reroll", false)): roster[row]["free_reroll"] = false
-	elif int(roster[row].gold) >= D.REROLL_COST: _gold(row, -D.REROLL_COST)
-	else: return false
-	roll_shop(row); return true
+## 技能供给闸门：第一幕仅本职业 1 格非条件技能；第二幕起开放跨职与附魔；第三幕完整。
+func _supply_ok(item_id: String, role: String = "") -> bool:
+	if current_act() >= 2: return true
+	var def: Dictionary = D.ITEMS[item_id]
+	return int(def.size) == 1 and str(def.trigger_mode) != "CONDITION" and (role == "" or str(def.pool_role) == role)
 func swap_rows(r1: int, r2: int) -> bool:
 	if r1 == r2 or r1 < 0 or r2 < 0 or r1 >= D.ROWS or r2 >= D.ROWS: return false
 	var a: Dictionary = roster[r1]; roster[r1] = roster[r2]; roster[r2] = a
 	roster[r1]["row"] = r1; roster[r2]["row"] = r2
-	var b: Array = shops[r1]; shops[r1] = shops[r2]; shops[r2] = b
-	var f: bool = free_reroll[r1]; free_reroll[r1] = free_reroll[r2]; free_reroll[r2] = f
 	if personal_events.size() == D.ROWS:
 		var e: Dictionary = personal_events[r1]; personal_events[r1] = personal_events[r2]; personal_events[r2] = e
 	for it: Dictionary in loadout: it["row"] = _swap_row(int(it.row), r1, r2); it["owner_row"] = _swap_row(int(it.owner_row), r1, r2)
@@ -175,23 +157,16 @@ func swap_rows(r1: int, r2: int) -> bool:
 	for r: int in [r1, r2]: for it: Dictionary in stashes[r]: it["owner_row"] = r
 	_sync_event_sub_options(); sync_preview_sim(); return true
 
-## ── 角色等级与经验 ──────────────────────────────────────────────────────────
-func xp_to_next(level: int) -> int: return int(D.XP_NEEDED[clampi(level - 1, 0, D.XP_NEEDED.size() - 1)])
-func gain_xp(row: int, amount: int) -> Array[String]:
-	var logs: Array[String] = []
-	if row < 0 or row >= D.ROWS or amount <= 0: return logs
-	var h: Dictionary = roster[row]; h["xp"] = int(h.xp) + amount
-	while int(h.xp) >= xp_to_next(int(h.level)) and int(h.level) <= D.XP_NEEDED.size():
-		var need: int = xp_to_next(int(h.level))
-		h["xp"] = int(h.xp) - need; h["level"] = int(h.level) + 1
+## ── 角色等级：只按已胜战斗数自动成长（重试不重复计数）──────────────────────────
+func _level_up(row: int, target: int) -> void:
+	var h: Dictionary = roster[row]
+	while int(h.level) < target:
+		h["level"] = int(h.level) + 1
 		var idx: int = clampi(int(h.level) - 2, 0, D.LEVEL_HP_GAIN.size() - 1)
 		h["max_hp_bonus"] = int(h.max_hp_bonus) + int(D.LEVEL_HP_GAIN[idx])
 		_gold(row, int(D.LEVEL_GOLD_GAIN[idx]))
-		var msg: String = "%s升至 %d 级" % [str(D.HEROES[h.hero_id].name), int(h.level)]
-		if int(h.level) % 2 == 0: msg += "，" + _upgrade_lowest(row)
-		if int(h.level) == 4: msg += "，" + _learn_random_skill(row)
-		logs.append(msg)
-	return logs
+		if int(h.level) % 2 == 0: _upgrade_lowest(row)
+		if int(h.level) == 4: _learn_random_skill(row)
 func _upgrade_lowest(row: int) -> String:
 	var pool: Array = (row_items(row) + stash_of(row)).filter(func(it: Dictionary) -> bool: return int(it.tier) < D.Tier.DIAMOND)
 	if pool.is_empty(): return "技能已满阶"
@@ -267,10 +242,10 @@ func _preview_track(it: Dictionary, row: int, col: int, cols: Array[int]) -> Dic
 		if not Bag.pack_into_stash(base, res.overflow).ok: return {"ok": false}
 	return res
 
-func _place_external_at(owner_row: int, item_id: String, tier: int, to_row: int, to_col: int, use_next_act_cols: bool = false) -> bool:
+func _place_external_at(owner_row: int, item_id: String, tier: int, to_row: int, to_col: int, use_next_act_cols: bool = false, enchant: String = "") -> bool:
 	status_msg = ""; last_overflowed = false; last_merged_uid = -1
 	if not D.ITEMS.has(item_id): return false
-	var src: Dictionary = Bag.make_item(_new_uid(), item_id, -1, 0, tier, owner_row)
+	var src: Dictionary = Bag.make_item(_new_uid(), item_id, -1, 0, tier, owner_row, false, enchant)
 	if to_row == -1:
 		var sres: Dictionary = Bag.solve_track(stash_of(owner_row), 0, D.STASH_SLOTS - 1, src, maxi(0, to_col))
 		if not bool(sres.ok) or not (sres.overflow as Array).is_empty(): status_msg = "技能书空间不足"; return false
@@ -320,7 +295,7 @@ func pick_cross_class_at(row: int, pick_idx: int, to_row: int, to_col: int) -> b
 	var o: Dictionary = opts[pick_idx]; var id: String = str(o.get("item_id", "")); var tier: int = int(o.get("tier", 0))
 	if not _place_external_at(row, id, tier, to_row, to_col, false): return false
 	_finish_event(row, "习得跨职技能「%s」" % str(D.ITEMS[id].name))
-	sync_preview_sim(); _check_personal_events_complete(); return true
+	sync_preview_sim(); return true
 
 func assign_boss_drop_at(target_row: int, to_col: int) -> bool:
 	if str(phase) != "boss_drop" or boss_drop.is_empty() or target_row < 0 or target_row >= D.ROWS: return false
@@ -330,16 +305,6 @@ func assign_boss_drop_at(target_row: int, to_col: int) -> bool:
 	if not _place_external_at(target_row, id, tier, tr, tc, true): return false
 	if to_col < 0: last_overflowed = true
 	_boss_drop_done(); sync_preview_sim(); return true
-
-func buy_offer_at(row: int, offer_idx: int, to_row: int, to_col: int) -> bool:
-	if row < 0 or row >= D.ROWS or offer_idx < 0 or offer_idx >= shops[row].size(): return false
-	if to_row != -1 and to_row != row: return false
-	var offer: Dictionary = shops[row][offer_idx]; var item_id: String = str(offer.get("item_id", ""))
-	if not D.ITEMS.has(item_id): return false
-	var price: int = offer_price(offer, row)
-	if int(roster[row].gold) < price: return false
-	if not _place_external_at(row, item_id, int(offer.get("tier", 0)), to_row, maxi(0, to_col), false): return false
-	_gold(row, -price); shops[row][offer_idx] = {}; sync_preview_sim(); return true
 
 func preview_move(uid: int, to_row: int, to_col: int) -> Dictionary:
 	var it := find_item(uid)
@@ -387,19 +352,19 @@ func move_item(uid: int, to_row: int, to_col: int) -> bool:
 	if cross: gifts_left -= 1
 	_sync_event_sub_options(); sync_preview_sim(); return true
 
-func buy_offer(row: int, offer_idx: int) -> bool:
-	if row < 0 or row >= D.ROWS or row >= shops.size(): return false
-	return _take_offer(row, shops[row], offer_idx)
-## 商店/事件商店通用购买：同阶已有技能自动 +1 阶，否则放入棋盘或技能书。
 func _take_offer(row: int, offers: Array, offer_idx: int) -> bool:
 	status_msg = ""; last_overflowed = false; last_merged_uid = -1
 	if offer_idx < 0 or offer_idx >= offers.size(): return false
 	var offer: Dictionary = offers[offer_idx]; var item_id: String = str(offer.get("item_id", "")); var tier: int = int(offer.get("tier", 0)); var price: int = offer_price(offer, row)
 	if not D.ITEMS.has(item_id) or int(roster[row].gold) < price: return false
-	if not _merge_same_tier(row, item_id, tier):
-		if _place_board(row, item_id, tier, false).is_empty():
-			if not _stash_item(row, Bag.make_item(_new_uid(), item_id, -1, 0, tier, row)): status_msg = "该行与技能书空间均已满"; return false
+	var ench: String = str(offer.get("enchant", ""))
+	if not D.ENCHANTS.has(ench): ench = ""
+	if not _merge_same_tier(row, item_id, tier, ench):
+		var placed: Dictionary = _place_board(row, item_id, tier, false)
+		if placed.is_empty():
+			if not _stash_item(row, Bag.make_item(_new_uid(), item_id, -1, 0, tier, row, false, ench)): status_msg = "该行与技能书空间均已满"; return false
 			last_overflowed = true
+		elif ench != "": placed["enchant"] = ench
 	_gold(row, -price); offers[offer_idx] = {}; sync_preview_sim(); return true
 ## 奖励技能发放：棋盘与技能书全满时按售价折算金币返还，绝不吞件。
 func _grant_reward(row: int, item_id: String, tier: int) -> String:
@@ -419,7 +384,7 @@ func sell_item(uid: int) -> bool:
 func set_item_condition(uid: int, cond: String) -> bool:
 	var it: Dictionary = find_item(uid)
 	if it.is_empty(): return false
-	if str(D.ITEMS[str(it.item_id)].category) != "TACTIC" or not (D.ITEMS[str(it.item_id)].selectable_conditions as Array).has(cond): return false
+	if (it.row == 0 and cond.begins_with("ALLY_ABOVE")) or not (D.ITEMS[str(it.item_id)].selectable_conditions as Array).has(cond): return false
 	it["condition"] = cond; sync_preview_sim(); return true
 
 func start_battle(seed_override: int = -1) -> void:
@@ -429,14 +394,24 @@ func start_battle(seed_override: int = -1) -> void:
 	phase = "combat"
 func on_battle_finished() -> void:
 	if sim == null: return
+	if phase != "combat" or sim.result == "": return
+	focus_col = -1
+	battle_total += float(sim.time)
+	sim.battle_total = battle_total
 	var res: String = str(sim.get("result"))
 	if res == "wipe": phase = "wipe" if revive_coins > 0 else "gameover"; return
 	if res != "win": return
-	discount_active = false; boss_hp_mult = 1.0; var node: Dictionary = current_node()
+	boss_hp_mult = 1.0; var node: Dictionary = current_node()
 	if bool(node.get("final_boss", false)): phase = "victory"; return
-	for h: Dictionary in roster: h["discount"] = false; h["free_reroll"] = false
 	_pay_all(int(node.get("gold", 0)))
-	for r: int in D.ROWS: gain_xp(r, int(node.get("xp", 2)))
+	# 已胜战斗数由战役进度推导，只结算当前战斗，重试不重复计数。
+	var wins := (node_idx + 1) / 3
+	var target: int = int(D.LEVEL_WINS.get(wins, 0))
+	if target > 0:
+		for r: int in D.ROWS: _level_up(r, target)
+		# 首次冒险跳过第一座营地，首胜额外升阶一次。
+		if wins == 1 and personal_events[0].choices.is_empty():
+			for r in D.ROWS: _upgrade_lowest(r)
 	sync_preview_sim()
 	var loot_act: int = int(node.get("loot_act", 0))
 	if loot_act > 0: boss_drop = _make_boss_drop(loot_act); phase = "boss_drop"; return
@@ -444,7 +419,7 @@ func on_battle_finished() -> void:
 func _make_boss_drop(act: int) -> Dictionary:
 	var artifact: bool = act == 2
 	var tier: int = D.Tier.GOLD
-	var pool: Array = D.ARTIFACTS if artifact else D.ITEMS.keys().filter(func(id: String) -> bool: return not bool(D.ITEMS[id].is_core) and not bool(D.ITEMS[id].is_artifact) and int(D.ITEMS[id].size) < 3 and int(D.ITEMS[id].get("min_tier", 0)) <= tier)
+	var pool: Array = D.ARTIFACTS if artifact else D.ITEMS.keys().filter(func(id: String) -> bool: return not bool(D.ITEMS[id].is_core) and not bool(D.ITEMS[id].is_artifact) and int(D.ITEMS[id].size) < 3 and int(D.ITEMS[id].get("min_tier", 0)) <= tier and _supply_ok(id))
 	return {"item_id": str(pool[rng.randi_range(0, pool.size() - 1)]), "tier": tier, "sell_gold": 22 if artifact else 16, "act": act}
 func _boss_drop_done() -> void:
 	for it: Dictionary in loadout + all_stash_items():
@@ -466,15 +441,12 @@ func sell_boss_drop(host_row: int = 0) -> bool:
 	_gold(clampi(host_row, 0, D.ROWS - 1), rem)
 	_boss_drop_done(); sync_preview_sim(); return true
 
-## ── 个人随机 3 选 1 奇遇（大巴扎式统一事件流）──────────────────────────────────
+## ── 每战一座营地：货架与三选一奖励分别结算──────────────────────────────────
 func _blank_event() -> Dictionary:
-	return {"done": false, "choices": [], "picked": "", "sub_kind": "", "sub_options": [], "result_text": "", "shop_kind": "", "trainer_id": "", "enchant_id": "", "reroll_cost": 0, "rerolls_left": 0}
+	return {"done": false, "reward_done": false, "shop_offers": [], "shop_choices": [], "trainer_left": 1, "choices": [], "picked": "", "sub_kind": "", "sub_options": [], "result_text": "", "shop_kind": "", "trainer_id": "", "enchant_id": "", "reroll_cost": 0, "rerolls_left": 0}
 func all_personal_events_done() -> bool: return personal_events.size() == D.ROWS and personal_events.all(func(e: Dictionary) -> bool: return bool(e.get("done", false)))
 func _check_personal_events_complete() -> void:
 	if all_personal_events_done(): _advance_next_node()
-func _strip_used(weights: Dictionary, used: Array[String]) -> void:
-	for k: String in used:
-		if weights.has(k): weights.erase(k)
 func _weighted_pick(weights: Dictionary) -> String:
 	var total: int = 0
 	for k: String in weights: total += int(weights[k])
@@ -484,70 +456,52 @@ func _weighted_pick(weights: Dictionary) -> String:
 		roll -= int(weights[k])
 		if roll <= 0: return k
 	return ""
-func _event_row_of_choice(row: int) -> Array[String]:
-	var act: int = current_act(); var step: int = int(current_node().get("step", 0))
-	var out: Array[String] = []
-	var first: Dictionary = {"shop_role": 5, "shop_support": 2, "shop_heavy": 2, "shop_cross": 1}
-	if act >= 3: first["shop_high"] = 2
-	out.append(_weighted_pick(first))
-	var second: Dictionary = {"blacksmith": 4, "event_tactical_drill": 3, "event_relic_vault": 3, "class_mentor": 1, "trainer_offense": 1, "trainer_defense": 1, "trainer_tempo": 1}
-	if act >= 2 and int(roster[row].get("altar_used_act", 0)) < act: second["altar_enchant"] = 3
-	_strip_used(second, out)
-	out.append(_weighted_pick(second))
-	var third: Dictionary = {"training": 2, "rest": 2, "gamble": 2, "cross_class": 2, "raid_supply": 2, "mystery_item": 2, "shop_discount": 1, "event_tactical_drill": 1, "skill_trainer": 1}
-	var once: Array = roster[row].get("once_events", [])
-	if not once.has("event_forge_buff"): third["event_forge_buff"] = 2
-	if not once.has("event_apothecary"): third["event_apothecary"] = 2
-	if not once.has("event_war_horn"): third["event_war_horn"] = 2
-	if not once.has("event_field_medic"): third["event_field_medic"] = 2
-	_strip_used(third, out)
-	out.append(_weighted_pick(third))
-	return out
-func _remember_once(row: int, event_id: String) -> void:
-	var once: Array = roster[row].get("once_events", [])
-	if not once.has(event_id): once.append(event_id)
-	roster[row]["once_events"] = once
+func _camp(row: int) -> Dictionary:
+	var act := current_act()
+	var ev := _blank_event()
+	ev.shop_choices = _shop_choices(row)
+	ev.rerolls_left = 2
+	ev.reroll_cost = D.REROLL_COST
+	var forge := {"blacksmith": 4, "mystery_item": 3, "event_relic_vault": 1}
+	if act >= 2:
+		forge["cross_class"] = 2
+		if int(roster[row].altar_used_act) < act: forge["altar_enchant"] = 4
+	var hero := {"class_mentor": 2, "skill_trainer": 2, "rest": 3}
+	if act >= 2: hero.merge({"trainer_offense": 2, "trainer_defense": 2, "trainer_tempo": 2})
+	var coins := {"gamble": 3, "shop_discount": 3, "raid_supply": 1, "event_tactical_drill": 2}
+	ev.choices = [_weighted_pick(forge), _weighted_pick(hero), _weighted_pick(coins)]
+	return ev
+## 营地独立商店三选一：锁定后按主题生成货架；未选前禁止购买 / 刷新，可只领奖励离场。
+func choose_event_shop(row: int, kind: String) -> bool:
+	if str(phase) != "personal_event" or row < 0 or row >= D.ROWS or row >= personal_events.size(): return false
+	var ev: Dictionary = personal_events[row]
+	if ev.done or ev.sub_kind != "" or ev.shop_kind != "" or not (ev.get("shop_choices", []) as Array).has(kind): return false
+	var offers: Array = _event_shop_offers(row, kind)
+	if offers.is_empty(): return false
+	ev["shop_kind"] = kind; ev["shop_offers"] = offers
+	return true
 func choose_personal_event(row: int, event_id: String) -> bool:
 	if str(phase) != "personal_event" or row < 0 or row >= D.ROWS or row >= personal_events.size(): return false
 	var ev: Dictionary = personal_events[row]
 	if bool(ev.done) or ev.picked != "" or not (ev.choices as Array).has(event_id) or not D.PERSONAL_EVENTS.has(event_id): return false
 	ev["picked"] = event_id
 	match event_id:
-		"shop_role", "shop_support", "shop_heavy", "shop_cross", "shop_high":
-			var offers: Array = _event_shop_offers(row, event_id)
-			if offers.is_empty(): _gold(row, 8); _finish_event(row, "无可售技能，改为获得 8 金")
-			else:
-				ev["sub_kind"] = "shop_visit"; ev["shop_kind"] = event_id; ev["sub_options"] = offers
-				ev["reroll_cost"] = D.REROLL_COST; ev["rerolls_left"] = 2
 		"trainer_offense", "trainer_defense", "trainer_tempo", "skill_trainer", "class_mentor":
 			var cands: Array = _trainer_candidates(row, event_id)
 			if cands.is_empty(): _gold(row, 6); _finish_event(row, "天赋已满阶，改为获得 6 金")
 			else:
 				ev["sub_kind"] = "trainer"; ev["trainer_id"] = event_id; ev["sub_options"] = cands
-				ev["reroll_cost"] = D.REROLL_COST; ev["rerolls_left"] = 1
+				ev["trainer_left"] = 1
 		"altar_enchant":
-			if current_act() < 2: return false
 			var ekeys: Array = D.ENCHANTS.keys()
 			var eid: String = str(ekeys[rng.randi_range(0, ekeys.size() - 1)])
 			var uids: Array = _row_uids(row)
 			if uids.is_empty(): _gold(row, 6); _finish_event(row, "无可附魔技能，改为获得 6 金")
 			else:
 				ev["sub_kind"] = "altar_enchant"; ev["enchant_id"] = eid; ev["sub_options"] = uids
-		"event_forge_buff":
-			var pb: Dictionary = roster[row].get("perm_buffs", {"dmg": 0, "shield": 0, "heal": 0, "crit": 0.0})
-			pb["dmg"] = int(pb.get("dmg", 0)) + 10; roster[row]["perm_buffs"] = pb
-			_remember_once(row, event_id); _finish_event(row, "本角色所有伤害类技能永久 +10 伤害")
-		"event_apothecary":
-			var pb2: Dictionary = roster[row].get("perm_buffs", {"dmg": 0, "shield": 0, "heal": 0, "crit": 0.0})
-			pb2["shield"] = int(pb2.get("shield", 0)) + 5; pb2["heal"] = int(pb2.get("heal", 0)) + 5; roster[row]["perm_buffs"] = pb2
-			_remember_once(row, event_id); _finish_event(row, "本角色所有护盾类技能永久 +5 护盾，治疗类技能永久 +5 治疗")
 		"event_tactical_drill":
-			gifts_left = mini(5, gifts_left + 1); _gold(row, 4); var td_logs: Array[String] = gain_xp(row, 2)
-			_finish_event(row, "团队战术传授 +1，本角色 +4 金、+2 经验" + ("，" + "；".join(td_logs) if not td_logs.is_empty() else ""))
-		"event_war_horn":
-			var pb3: Dictionary = roster[row].get("perm_buffs", {"dmg": 0, "shield": 0, "heal": 0, "crit": 0.0})
-			pb3["crit"] = float(pb3.get("crit", 0.0)) + 0.06; roster[row]["perm_buffs"] = pb3
-			_remember_once(row, event_id); _finish_event(row, "本角色所有可暴击技能永久 +6％ 暴击率")
+			gifts_left = mini(5, gifts_left + 1); _gold(row, 4)
+			_finish_event(row, "团队战术传授 +1，获得 4 金")
 		"event_relic_vault":
 			var vt: int = _act_max_tier(); var vid: String = _draw_role_item(row, vt)
 			if vid == "":
@@ -555,17 +509,9 @@ func choose_personal_event(row: int, event_id: String) -> bool:
 			else:
 				var vmsg: String = _grant_reward(row, vid, maxi(vt, int(D.ITEMS[vid].get("min_tier", 0))))
 				_finish_event(row, vmsg if vmsg != "" else ("秘宝匣开启：习得「%s」" % str(D.ITEMS[vid].name)))
-		"event_field_medic":
-			roster[row]["max_hp_bonus"] = int(roster[row].max_hp_bonus) + 140
-			var pb4: Dictionary = roster[row].get("perm_buffs", {"dmg": 0, "shield": 0, "heal": 0, "crit": 0.0})
-			pb4["shield"] = int(pb4.get("shield", 0)) + 8; pb4["heal"] = int(pb4.get("heal", 0)) + 8; roster[row]["perm_buffs"] = pb4
-			if revive_coins < D.REVIVE_COINS: revive_coins += 1
-			_remember_once(row, event_id); _finish_event(row, "永久 +140 生命、护盾/治疗技能 +8，并回复 1 颗复活币")
 		"shop_discount":
-			_gold(row, 4); roster[row]["discount"] = true; roster[row]["free_reroll"] = true; roll_shop(row); _finish_event(row, "获得 4 金，本轮研习 6 折并免费刷新")
-		"training":
-			_gold(row, 3); var logs: Array[String] = gain_xp(row, 3)
-			_finish_event(row, "获得 3 金、3 经验" + ("，" + "；".join(logs) if not logs.is_empty() else ""))
+			_gold(row, 4); roster[row]["discount"] = true; roster[row]["free_reroll"] = true
+			_finish_event(row, "+4 金 · 本营地 6 折，首刷免费")
 		"mystery_item":
 			var t: int = _act_tier(); var mid: String = _draw_role_item(row, t)
 			if mid != "": t = maxi(t, int(D.ITEMS[mid].get("min_tier", 0)))
@@ -577,10 +523,10 @@ func choose_personal_event(row: int, event_id: String) -> bool:
 			_finish_event(row, "永久 +110 最大生命")
 		"raid_supply":
 			_pay_all(4); roster[row]["max_hp_bonus"] = int(roster[row].max_hp_bonus) + 70; roster[row]["free_reroll"] = true
-			_finish_event(row, "全队各得 4 金，本角色 +70 最大生命与 1 次免费刷新")
+			_finish_event(row, "全队 +4 金 · 自身生命 +70 · 首刷免费")
 		"gamble":
 			_gold(row, 11); roster[row]["free_reroll"] = true
-			_finish_event(row, "获得 11 金与 1 次免费刷新")
+			_finish_event(row, "+11 金 · 首刷免费")
 		"cross_class":
 			var max_t: int = _act_max_tier()
 			var tiers: Array = D.ACT_SHOP_TIERS.get(current_act(), [0, 0, 0, 0])
@@ -598,44 +544,63 @@ func choose_personal_event(row: int, event_id: String) -> bool:
 			if uids2.is_empty():
 				_gold(row, 8); _finish_event(row, "技能已满阶，改为获得 8 金")
 			else: ev["sub_kind"] = "blacksmith"; ev["sub_options"] = uids2
-	sync_preview_sim(); _check_personal_events_complete(); return true
+	sync_preview_sim(); return true
 func _event_shop_active(row: int) -> bool:
-	return str(phase) == "personal_event" and row >= 0 and row < D.ROWS and row < personal_events.size() and not bool(personal_events[row].get("done", false)) and str(personal_events[row].get("sub_kind", "")) == "shop_visit"
+	if str(phase) != "personal_event" or row < 0 or row >= D.ROWS or row >= personal_events.size(): return false
+	var ev: Dictionary = personal_events[row]
+	return not bool(ev.get("done", false)) and str(ev.get("sub_kind", "")) == "" and str(ev.get("shop_kind", "")) != ""
 func buy_event_offer(row: int, offer_idx: int) -> bool:
 	if not _event_shop_active(row): return false
-	return _take_offer(row, personal_events[row]["sub_options"], offer_idx)
+	return _take_offer(row, personal_events[row]["shop_offers"], offer_idx)
 func buy_event_offer_at(row: int, offer_idx: int, to_row: int, to_col: int) -> bool:
 	if not _event_shop_active(row): return false
-	var ev: Dictionary = personal_events[row]; var opts: Array = ev.get("sub_options", [])
+	var ev: Dictionary = personal_events[row]; var opts: Array = ev.get("shop_offers", [])
 	if offer_idx < 0 or offer_idx >= opts.size() or (to_row != -1 and to_row != row): return false
 	var offer: Dictionary = opts[offer_idx]; var item_id: String = str(offer.get("item_id", "")); var tier: int = int(offer.get("tier", 0))
 	if not D.ITEMS.has(item_id) or int(roster[row].gold) < offer_price(offer, row): return false
-	if not _place_external_at(row, item_id, tier, to_row, maxi(0, to_col), false): return false
+	var ench: String = str(offer.get("enchant", ""))
+	if not D.ENCHANTS.has(ench): ench = ""
+	if not _place_external_at(row, item_id, tier, to_row, maxi(0, to_col), false, ench): return false
 	_gold(row, -offer_price(offer, row)); opts[offer_idx] = {}; sync_preview_sim(); return true
 func reroll_event_shop(row: int) -> bool:
 	if not _event_shop_active(row): return false
 	var ev: Dictionary = personal_events[row]
 	if int(ev.get("rerolls_left", 0)) <= 0: return false
+	var free: bool = bool(roster[row].get("free_reroll", false))
 	var cost: int = int(ev.get("reroll_cost", D.REROLL_COST))
-	if int(roster[row].gold) < cost: return false
-	_gold(row, -cost); ev["sub_options"] = _event_shop_offers(row, str(ev.get("shop_kind", "shop_role")))
+	if not free and int(roster[row].gold) < cost: return false
+	var offers := _event_shop_offers(row, ev.shop_kind)
+	if offers.is_empty(): return false
+	if free:
+		roster[row]["free_reroll"] = false
+		cost = 0
+	elif cost > 0:
+		_gold(row, -cost)
+	ev["reroll_cost"] = D.REROLL_COST
+	ev["shop_offers"] = offers
 	ev["rerolls_left"] = int(ev["rerolls_left"]) - 1; sync_preview_sim(); return true
 func reroll_event_trainer(row: int) -> bool:
 	if str(phase) != "personal_event" or row < 0 or row >= D.ROWS or row >= personal_events.size(): return false
 	var ev: Dictionary = personal_events[row]
 	if bool(ev.get("done", false)) or str(ev.get("sub_kind", "")) != "trainer": return false
-	if int(ev.get("rerolls_left", 0)) <= 0: return false
-	var cost: int = int(ev.get("reroll_cost", D.REROLL_COST))
+	if int(ev.get("trainer_left", 0)) <= 0: return false
+	var cost: int = D.REROLL_COST
 	if int(roster[row].gold) < cost: return false
 	_gold(row, -cost); ev["sub_options"] = _trainer_candidates(row, str(ev.get("trainer_id", "")))
-	ev["rerolls_left"] = int(ev["rerolls_left"]) - 1; sync_preview_sim(); return true
+	ev["trainer_left"] = int(ev["trainer_left"]) - 1; sync_preview_sim(); return true
 func leave_personal_event(row: int) -> bool:
 	if str(phase) != "personal_event" or row < 0 or row >= D.ROWS or row >= personal_events.size(): return false
 	var ev: Dictionary = personal_events[row]
-	if bool(ev.get("done", false)) or str(ev.get("sub_kind", "")) == "": return false
-	var nm: String = str(D.PERSONAL_EVENTS.get(str(ev.get("picked", "")), {}).get("name", ""))
-	_finish_event(row, "结束「%s」" % nm if nm != "" else "结束本次奇遇")
-	sync_preview_sim(); _check_personal_events_complete(); return true
+	if ev.done: return false
+	if not ev.reward_done:
+		if ev.sub_kind == "": return false
+		_finish_event(row, "已放弃奖励")
+		return true
+	ev.done = true
+	roster[row].discount = false
+	roster[row].free_reroll = false
+	_check_personal_events_complete()
+	return true
 func _upgradable_uids(row: int) -> Array:
 	var out: Array = []
 	for it: Dictionary in row_items(row) + stash_of(row):
@@ -658,6 +623,9 @@ func _sync_event_sub_options() -> void:
 		for u: Variant in legal:
 			if not keep.has(int(u)): keep.append(int(u))
 		ev["sub_options"] = keep
+		if keep.is_empty():
+			_gold(row, 6)
+			_finish_event(row, "无可用技能，获得 6 金")
 func _act_max_tier() -> int: return int(D.ACT_MAX_TIER.get(current_act(), 1))
 func _act_tier() -> int:
 	var tiers: Array = D.ACT_SHOP_TIERS.get(current_act(), [0, 0, 0, 0]); var idx: int = _pick(tiers)
@@ -677,53 +645,96 @@ func _draw_tiered(pool: Array, min_t: int, max_t: int, weights: Array = []) -> A
 func _draw_role_item(row: int, rolled: int = -1) -> String:
 	var role: String = str(D.CORES[str(roster[row].core_id)].role)
 	var max_t: int = _act_max_tier()
-	var pool: Array = D.ITEMS.keys().filter(func(id: String) -> bool: return str(D.ITEMS[id].pool_role) == role and not bool(D.ITEMS[id].is_core) and not bool(D.ITEMS[id].is_artifact) and int(D.ITEMS[id].size) < 3 and int(D.ITEMS[id].get("min_tier", 0)) <= max_t and not (int(D.ITEMS[id].get("min_tier", 0)) >= D.Tier.DIAMOND and _min_owned_tier(row, id) >= D.Tier.DIAMOND))
+	var pool: Array = D.ITEMS.keys().filter(func(id: String) -> bool: return str(D.ITEMS[id].pool_role) == role and not bool(D.ITEMS[id].is_core) and not bool(D.ITEMS[id].is_artifact) and int(D.ITEMS[id].size) < 3 and int(D.ITEMS[id].get("min_tier", 0)) <= max_t and _supply_ok(id, role) and not (int(D.ITEMS[id].get("min_tier", 0)) >= D.Tier.DIAMOND and _min_owned_tier(row, id) >= D.Tier.DIAMOND))
 	if pool.is_empty(): return ""
 	var tier: int = maxi(0, rolled if rolled >= 0 else _act_tier())
 	var cands: Array = pool.filter(func(id: String) -> bool: return int(D.ITEMS[id].get("min_tier", 0)) <= tier)
 	if cands.is_empty(): cands = pool
 	return str(cands[rng.randi_range(0, cands.size() - 1)])
-## 事件商店货架：按幕封顶 min_tier；shop_high 仅第三幕且金 / 钻阶；纯钻件满钻后跳过。
-func _event_shop_offers(row: int, kind: String) -> Array:
-	var role: String = str(D.CORES[str(roster[row].core_id)].role)
-	var max_t: int = _act_max_tier()
-	var min_t: int = D.Tier.GOLD if kind == "shop_high" else 0
-	if kind == "shop_high" and current_act() < 3: return []
-	var pool: Array = []
+# 固定货池只按幕、职业、店型构建一次。持有品阶、已满钻与附魔冲突逐次过滤。
+static var _catalog: Dictionary = {}
+const THEMES := {"shop_burn":"灼烧", "shop_poison":"剧毒", "shop_shield":"护盾", "shop_ammo":"弹药", "shop_freeze":"冻结"}
+
+func _catalog_for(role: String, kind: String) -> Array:
+	var key := "%s/%s/%d" % [role, kind, current_act()]
+	if _catalog.has(key): return _catalog[key]
+	var pool := []
+	var tier: int = SHOP_TIER.get(kind, _act_max_tier())
 	for id: String in D.ITEMS:
-		var def: Dictionary = D.ITEMS[id]
-		if bool(def.get("is_core", false)) or int(def.get("min_tier", 0)) > max_t: continue
-		var sz: int = int(def.size); var artifact: bool = bool(def.get("is_artifact", false))
-		match kind:
-			"shop_role":
-				if sz > 2 or artifact or str(def.pool_role) != role: continue
-			"shop_support":
-				if sz > 2 or artifact: continue
-				var support: bool = str(def.category) in ["ARMOR", "TOTEM", "TACTIC"]
-				for tg: Variant in def.get("tags", []):
-					if ["护盾", "治疗", "再生", "加速", "充能", "减益", "光环"].has(str(tg)): support = true
-				for k: String in ["t_shield", "t_heal", "t_charge", "t_buff", "t_bonus"]:
-					if def.has(k): support = true
-				if not support: continue
-			"shop_heavy":
-				if sz < 2: continue
-			"shop_cross":
-				if sz > 2 or artifact or str(def.pool_role) == role: continue
-			"shop_high":
-				if sz > 2 or artifact: continue
-			_:
-				if sz > 2 or artifact or str(def.pool_role) != role: continue
+		var d: Dictionary = D.ITEMS[id]
+		if d.is_core or d.min_tier > tier or not _supply_ok(id, role): continue
+		if kind == "shop_heavy":
+			if d.size >= 2: pool.append(id)
+			continue
+		if d.is_artifact or d.size > 2 or (kind == "shop_enchant" and d.trigger_mode == "PASSIVE"): continue
+		if kind == "shop_role" or SHOP_CLASS.has(kind):
+			if d.pool_role != SHOP_CLASS.get(kind, role): continue
+		elif kind == "shop_cross" and d.pool_role == role: continue
+		elif kind == "shop_weapon" and d.category != "WEAPON": continue
+		elif kind == "shop_spell" and d.category != "SPELL": continue
+		elif kind == "shop_support" and not (d.has("t_heal") or d.has("t_shield") or d.has("t_charge") or "加速" in d.desc): continue
+		elif THEMES.has(kind):
+			var effects: String = d.desc + d.get("extra", "") + str(d.get("cond_fmt", {}))
+			if not effects.contains(THEMES[kind]) and not (kind == "shop_ammo" and d.has("ammo_max")): continue
 		pool.append(id)
-	var filtered: Array = pool.filter(func(id: String) -> bool: return _min_owned_tier(row, id) < D.Tier.DIAMOND)
-	if filtered.is_empty(): filtered = pool.filter(func(id: String) -> bool: return int(D.ITEMS[id].get("min_tier", 0)) < D.Tier.DIAMOND)
-	var weights: Array = [0, 0, 1, 1] if kind == "shop_high" else D.ACT_SHOP_TIERS.get(current_act(), [0, 0, 0, 0])
-	var count: int = 4 if kind == "shop_role" else 3
-	var out: Array = []
-	while out.size() < count and not filtered.is_empty():
-		var pick: Array = _draw_tiered(filtered, min_t, max_t, weights)
+	_catalog[key] = pool
+	return pool
+
+func event_shop_pool(row: int, kind: String) -> Array:
+	if row < 0 or row >= roster.size() or not SHOP_WEIGHTS.has(kind) or not SHOP_WEIGHTS[kind][current_act()-1]: return []
+	var pool: Array = _catalog_for(D.CORES[roster[row].core_id].role, kind).duplicate()
+	for it in row_items(row) + stash_of(row):
+		if it.tier == D.Tier.DIAMOND or (SHOP_TIER.has(kind) and SHOP_TIER[kind] != it.tier) or (kind == "shop_high" and it.tier < D.Tier.GOLD) or (kind == "shop_enchant" and it.enchant != ""):
+			pool.erase(it.item_id)
+	return pool
+
+func _shop_choices(row: int) -> Array:
+	var role: String = D.CORES[roster[row].core_id].role
+	var weights := {}
+	var related := {}
+	for kind: String in SHOP_WEIGHTS:
+		if SHOP_CLASS.get(kind, "") == role: continue
+		var pool := event_shop_pool(row, kind)
+		if pool.size() < (4 if kind == "shop_role" else 3): continue
+		weights[kind] = SHOP_WEIGHTS[kind][current_act()-1]
+		if kind == "shop_role" or (THEMES.has(kind) and pool.any(func(id): return D.ITEMS[id].pool_role == role)):
+			related[kind] = weights[kind]
+	var out := []
+	for i in 3:
+		var pick := _weighted_pick(related if i == 0 and not related.is_empty() else weights)
 		if pick.is_empty(): break
-		var id: String = str(pick[0]); filtered.erase(id)
-		out.append(_offer(id, _clamp_offer_tier(row, id, int(pick[1]))))
+		out.append(pick)
+		weights.erase(pick)
+		if SHOP_TIER.has(pick) or pick == "shop_high":
+			for k in SHOP_TIER: weights.erase(k)
+			weights.erase("shop_high")
+		if SHOP_CLASS.has(pick):
+			for k in SHOP_CLASS: weights.erase(k)
+	return out
+
+## 事件商店货架：同主题同品阶规则；铜 / 银 / 金 / 钻店精确到阶（不压阶、不售已持其他阶的同件）；附魔店逐件带附魔。
+func _event_shop_offers(row: int, kind: String) -> Array:
+	var out: Array = []
+	var pool: Array = event_shop_pool(row, kind)
+	if pool.is_empty(): return out
+	var max_t: int = _act_max_tier()
+	var tier: int = int(SHOP_TIER.get(kind, -1))
+	var min_t: int = tier if tier >= 0 else (D.Tier.GOLD if kind == "shop_high" else 0)
+	var weights: Array = D.ACT_SHOP_TIERS.get(current_act(), [0, 0, 0, 0])
+	if kind == "shop_high": weights = [0, 0, 1, 1]
+	elif tier >= 0:
+		weights = [0, 0, 0, 0]
+		weights[tier] = 1
+	var count: int = 4 if kind == "shop_role" else 3
+	var ench: Array = D.ENCHANTS.keys()
+	while out.size() < count and not pool.is_empty():
+		var pick: Array = _draw_tiered(pool, min_t, max_t if tier < 0 else tier, weights)
+		if pick.is_empty(): break
+		var id: String = str(pick[0]); pool.erase(id)
+		var offer: Dictionary = _offer(id, _clamp_offer_tier(row, id, int(pick[1]), min_t))
+		if kind == "shop_enchant" and not ench.is_empty():
+			offer["enchant"] = str(ench.pop_at(rng.randi_range(0, ench.size() - 1)))
+		out.append(offer)
 	return out
 ## 导师候选：本机制族内未满钻阶的天赋；未拥有者需 starting_tier <= 当前幕上限，已拥有者可直接升阶。
 func _trainer_entry(row: int, sid: String) -> Dictionary:
@@ -766,7 +777,9 @@ func _grant_item(row: int, item_id: String, tier: int, free: bool) -> bool:
 		last_overflowed = true
 	return true
 func _finish_event(row: int, text: String) -> void:
-	var ev: Dictionary = personal_events[row]; ev["done"] = true; ev["result_text"] = text; ev["sub_kind"] = ""; ev["sub_options"] = []
+	var ev: Dictionary = personal_events[row]
+	if roster[row].free_reroll: ev.reroll_cost = 0
+	ev.reward_done = true; ev["result_text"] = text; ev["sub_kind"] = ""; ev["sub_options"] = []
 func choose_personal_sub(row: int, pick: Variant) -> bool:
 	if str(phase) != "personal_event" or row < 0 or row >= D.ROWS or row >= personal_events.size(): return false
 	var ev: Dictionary = personal_events[row]
@@ -810,7 +823,7 @@ func choose_personal_sub(row: int, pick: Variant) -> bool:
 		it2["tier"] = int(it2.tier) + 1
 		_finish_event(row, "「%s」升至%s阶" % [str(D.ITEMS[it2.item_id].name), str(D.TIER_NAMES[int(it2.tier)])])
 	else: return false
-	sync_preview_sim(); _check_personal_events_complete(); return true
+	sync_preview_sim(); return true
 ## 兼容入口：统一委托 AI 奇遇逻辑（选择、进店购买/升阶、导师/祭坛/锻造与离场）。
 func auto_finish_row_event(row: int) -> void:
 	AI.auto_handle_personal_events(self, [row])
@@ -821,14 +834,13 @@ func retry_after_wipe() -> bool:
 
 func _enter_current_node() -> void:
 	if str(current_node().get("type", "")) == "personal_event":
-		for r: int in D.ROWS: personal_events[r] = _blank_event(); personal_events[r]["choices"] = _event_row_of_choice(r)
+		for r: int in D.ROWS: personal_events[r] = _camp(r)
 		phase = "personal_event"
 	else: phase = "prep"
 func _advance_next_node() -> void:
 	var old_act: int = current_act()
-	node_idx = mini(node_idx + 1, D.CAMPAIGN.size() - 1)
+	node_idx += 2 if node_idx % 3 == 0 else 1
 	if current_act() > old_act: gifts_left = ACT_GIFTS
-	for r: int in D.ROWS: roll_shop(r)
 	_enter_current_node(); sync_preview_sim()
 func _new_uid() -> int: next_uid += 1; return next_uid - 1
 func _gold(row: int, delta: int) -> void: roster[row]["gold"] = int(roster[row]["gold"]) + delta
@@ -861,20 +873,25 @@ func _offer(item_id: String, tier: int) -> Dictionary: return {"item_id": item_i
 
 ## 局域网同步快照：完整序列化一局全部可变状态（duplicate(true) 深拷贝，传输/还原互不影响）。
 func export_snapshot() -> Dictionary:
-	return {"node_idx": node_idx, "revive_coins": revive_coins, "phase": phase, "gifts_left": gifts_left, "roster": roster.duplicate(true), "loadout": loadout.duplicate(true), "stashes": stashes.duplicate(true), "relics": relics.duplicate(), "shops": shops.duplicate(true), "discount_active": discount_active, "free_reroll": free_reroll.duplicate(), "boss_hp_mult": boss_hp_mult, "hero_hp_mult": hero_hp_mult, "personal_events": personal_events.duplicate(true), "boss_drop": boss_drop.duplicate(true), "boss_map": boss_map.duplicate(true), "next_uid": next_uid, "combat_seed": combat_seed}
+	return {"difficulty": difficulty, "focus_col": focus_col, "battle_total": battle_total, "node_idx": node_idx, "revive_coins": revive_coins, "phase": phase, "gifts_left": gifts_left, "roster": roster.duplicate(true), "loadout": loadout.duplicate(true), "stashes": stashes.duplicate(true), "relics": relics.duplicate(), "boss_hp_mult": boss_hp_mult, "hero_hp_mult": hero_hp_mult, "personal_events": personal_events.duplicate(true), "boss_drop": boss_drop.duplicate(true), "boss_map": boss_map.duplicate(true), "next_uid": next_uid, "combat_seed": combat_seed}
 func import_snapshot(snap: Dictionary) -> void:
+	difficulty = clampi(int(snap.get("difficulty", 1)), 0, D.DIFFICULTY_NAMES.size() - 1)
+	focus_col = int(snap.get("focus_col", -1))
+	battle_total = float(snap.get("battle_total", 0.0))
 	node_idx = int(snap.get("node_idx", 0)); revive_coins = int(snap.get("revive_coins", D.REVIVE_COINS)); phase = str(snap.get("phase", "prep")); gifts_left = int(snap.get("gifts_left", ACT_GIFTS))
 	roster.assign(snap.get("roster", [])); loadout.assign(snap.get("loadout", [])); stashes = [[], [], [], []]
 	var src: Array = snap.get("stashes", [])
 	for r: int in mini(D.ROWS, src.size()):
 		for it: Dictionary in src[r]: stashes[r].append(it.duplicate(true))
 	relics.assign(snap.get("relics", []))
-	shops.clear()
-	for row: Array in snap.get("shops", []): shops.append(row.duplicate(true))
-	discount_active = bool(snap.get("discount_active", false)); free_reroll.assign(snap.get("free_reroll", [false, false, false, false]))
 	boss_hp_mult = float(snap.get("boss_hp_mult", 1.0)); hero_hp_mult = float(snap.get("hero_hp_mult", 1.0))
 	personal_events.assign(snap.get("personal_events", [])); boss_drop.assign(snap.get("boss_drop", {}))
 	boss_map.clear()
 	for k: Variant in snap.get("boss_map", {}): boss_map[int(k)] = int(snap["boss_map"][k])
 	next_uid = int(snap.get("next_uid", 1)); combat_seed = int(snap.get("combat_seed", 2026))
-	sync_preview_sim()
+	# 若房主先结束，补齐客户端同种子终局，避免预览覆盖结算统计。
+	if phase in ["wipe", "victory", "gameover"] and sim != null and sim.in_combat:
+		if sim.result == "": sim.run_until_end(120.0)
+		sim.battle_total = battle_total
+	else:
+		sync_preview_sim()
