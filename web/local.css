@@ -1,0 +1,32 @@
+.hall .gameName{display:block;color:#ffdc66;font:1000 clamp(22px,4vmin,34px)/1.03 "Arial Black","Microsoft YaHei",sans-serif;letter-spacing:-.04em;text-shadow:0 2px #98391a,0 4px #133966,-1px -1px #12365e,1px -1px #12365e}
+:lang(en) .gameName,:lang(ja) .gameName{font-size:clamp(17px,3.05vmin,27px)}
+.language{font:bold 13px system-ui;color:#143b62;background:#fff9dc;border:2px solid #145884;border-radius:8px;min-height:34px;padding:0 3px;cursor:pointer}
+.retryRow #retry:only-child{grid-column:1/-1}
+#logo b{color:#ffdf68;text-shadow:0 1px 2px #50311e}
+:lang(en) #returnGuild,:lang(ja) #returnGuild{font-size:12px;white-space:nowrap}
+html:not(:lang(zh)) #hint{width:max-content;white-space:normal;line-height:1.15;text-align:center}
+html:not(:lang(zh)) .info{overflow:auto;justify-content:safe center;touch-action:pan-y}
+html:not(:lang(zh)) .info p{line-height:1.33}
+html:not(:lang(zh)) #notice{white-space:normal;line-height:1.2}
+html:not(:lang(zh)) .hall-gear{letter-spacing:0;padding-inline:7px}
+@media(max-width:760px){
+ .hall .hall-ver{display:none}
+ .hall-top-actions{gap:4px}
+ html:lang(ja) .unit strong,html:lang(en) .unit strong,html:lang(en) .offer strong{font-size:clamp(10px,3vw,14px);line-height:1.12}
+ html:lang(ja) .unit img{max-width:39%}
+ html:lang(ja) .unit strong{white-space:nowrap}
+ html:lang(ja) .support,html:lang(en) .support{font-size:10px;padding-inline:0;letter-spacing:-.25px}
+ html:lang(en) #logo,html:lang(ja) #logo{font-size:12px}
+ html:lang(en) #trail{font-size:10px}
+ html:lang(en) header #logo svg{display:none}
+ html:lang(en) #shophead,html:lang(en) h2 button{font-size:12px}
+ html:lang(en) #go{font-size:14px}
+ html:lang(en) #notice{font-size:11px}
+ html:lang(en) #panel:has(.info){height:auto;max-height:29dvh}
+ html:lang(en) .bars strong{font-size:11px}
+}
+@media(max-width:379px){
+ .hall .hall-app{display:none}
+ .hall .language{font-size:11px}
+ html:not(:lang(zh)) #trail span{display:none}
+}

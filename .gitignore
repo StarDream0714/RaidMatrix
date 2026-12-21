@@ -1,0 +1,6 @@
+build/
+.taptap/
+.codex/
+.codegraph/
+.agents/
+node_modules/

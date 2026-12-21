@@ -1,0 +1,9 @@
+{
+  "name": "raid-matrix-h5",
+  "version": "0.12.3",
+  "private": true,
+  "scripts": {
+    "build": "python ../pack.py",
+    "test": "node ../tests/fight.cjs && node ../tests/rules11.cjs && node ../tests/team.cjs && node ../tests/guild.cjs && node ../tests/invariants.cjs && node ../tests/hero123.cjs"
+  }
+}

@@ -1,0 +1,31 @@
+const {chromium}=require('../build/node_modules/playwright-core')
+const path=require('node:path'),fs=require('node:fs'), assert=require('node:assert/strict')
+;(async()=>{
+const browser=await chromium.launch({executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true,args:['--allow-file-access-from-files']})
+try{
+ const p=await browser.newPage({locale:'zh-CN',viewport:{width:1280,height:800},hasTouch:false,isMobile:false})
+ let errs=[]
+ p.on('pageerror',e=>{errs.push(e.message);console.log('ERROR',e)})
+ p.on('console',m=>{if(m.type()==='error')console.log(m.text())})
+ const click=q=>p.locator(q).first().tap({timeout:3000}), pos=n=>'[data-pos="'+n+'"]',tap=n=>click(pos(n)), shot=async(name)=>{await p.waitForTimeout(250);await p.screenshot({path:'build/'+name+'.png'})}
+ const target='file:///'+path.resolve('web/index.html').replaceAll('\\','/')
+await p.goto(target.replace('web/index.html','build/RaidMatrix.html'))
+ await p.locator('#depart').click()
+ await p.locator('[data-choice="0"]').click()
+ await p.locator('[data-choice="0"]').click()
+ const [first,lv]=await p.evaluate(()=>[s.shop[0],s.board[0][0].lv])
+ await p.locator(pos(12)).dragTo(p.locator(pos(6)),{timeout:3200})
+ assert.equal(await p.evaluate(()=>s.board[3][0].id),first)
+ await p.locator(pos(14)).click();await p.locator(pos(0)).click()
+ assert.equal(await p.evaluate(()=>s.board[0][0].lv),lv+1)
+ await p.locator('#go').click()
+ await p.waitForTimeout(550)
+ assert.ok(await p.evaluate(()=>!!game&&audio.state==='running'))
+ await p.evaluate(()=>window.dispatchEvent(new Event('blur')))
+ assert.equal(await p.evaluate(()=>pause),true)
+ await p.reload()
+ assert.equal(await p.evaluate(()=>s.board[0][0].lv),lv+1)
+ assert.deepEqual(errs,[])
+ console.log('PASS offline HTML · mouse drag, click, audio, pause, reload')
+ }finally{await browser.close()}
+})()
